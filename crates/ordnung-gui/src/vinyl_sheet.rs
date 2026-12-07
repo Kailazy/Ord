@@ -3242,11 +3242,11 @@ enum RowHit {
     CopyLink(String),
 }
 
-/// One source's price on the sheet, as a split pill across the column: the
+/// One source's price on the sheet, as a split pill as wide as what it
+/// reads and never wider than the column: the
 /// shop's `mark` and the price are one half, the link to the page when
 /// `linked`, and with `tool` a chevron half at the right end opens whatever
-/// goes with that source. Every source comes out the same shape, whatever
-/// it reads. `text` is `None` while the answer is on its way (a ghost
+/// goes with that source. `text` is `None` while the answer is on its way (a ghost
 /// stands in) and is cut to the pill, so no price widens the sheet.
 /// Returns the link half and the chevron half.
 fn price_pill(
@@ -3261,6 +3261,7 @@ fn price_pill(
     const H: f32 = 22.0;
     const TOOL_W: f32 = 28.0;
     const MARK_R: f32 = 6.5;
+    const GHOST_W: f32 = 72.0;
     // The seam between the halves is the gap itself.
     const SEAM: f32 = 1.0;
     let fill = |hot: bool| if hot { color::surface_hover() } else { color::surface_hi() };
@@ -3273,9 +3274,13 @@ fn price_pill(
     let row = egui::vec2(ui.available_width(), H);
     ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = SEAM;
-        let link_w = ui.available_width() - if tool { TOOL_W + SEAM } else { 0.0 };
+        // The pill hugs its mark and price, up to the column's width.
+        let chrome = space::S3 + 2.0 * MARK_R + space::S3 + space::S3;
+        let room = ui.available_width() - chrome - if tool { TOOL_W + SEAM } else { 0.0 };
+        let galley = text.map(|t| crate::ui::text::truncated(ui, t, font::body(), ink, room, true));
+        let text_w = galley.as_ref().map_or(GHOST_W, |g| g.size().x);
         let sense = if linked { egui::Sense::click() } else { egui::Sense::hover() };
-        let (rect, mut link) = ui.allocate_exact_size(egui::vec2(link_w, H), sense);
+        let (rect, mut link) = ui.allocate_exact_size(egui::vec2(chrome + text_w, H), sense);
         if linked {
             link = link.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
@@ -3283,14 +3288,12 @@ fn price_pill(
         let mark_c = egui::pos2(rect.left() + space::S3 + MARK_R, rect.center().y);
         mark(ui.painter(), mark_c, MARK_R, color::LABEL_2);
         let text_x = mark_c.x + MARK_R + space::S3;
-        match text {
-            Some(text) => {
-                let room = rect.right() - space::S3 - text_x;
-                let galley = crate::ui::text::truncated(ui, text, font::body(), ink, room, true);
+        match galley {
+            Some(galley) => {
                 let at = egui::pos2(text_x, rect.center().y - galley.size().y / 2.0);
                 ui.painter().galley(at, galley, ink);
             }
-            None => crate::ui::ghost_bar(ui, egui::pos2(text_x, rect.center().y), 72.0),
+            None => crate::ui::ghost_bar(ui, egui::pos2(text_x, rect.center().y), GHOST_W),
         }
         let tool = tool.then(|| {
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(TOOL_W, H), egui::Sense::click());
@@ -3826,22 +3829,27 @@ fn extra_video_ui(
 mod tests {
     use super::*;
 
-    /// A price longer than the column is cut to the pill: the pill, chevron
-    /// included, takes the column's width and not a point more.
+    /// The pill hugs a short price and cuts a long one: chevron included,
+    /// it never takes more than the column's width.
     #[test]
     fn price_pill_keeps_to_its_column() {
-        let ctx = egui::Context::default();
-        let mut w = 0.0;
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.allocate_ui(egui::vec2(200.0, 40.0), |ui| {
-                    let long = "Vinyl preorder €1,000.00 · 3 left · Digital, name your price";
-                    price_pill(ui, crate::ui::icon::bandcamp, Some(long), egui::Color32::WHITE, true, true);
-                    w = ui.min_rect().width();
+        let width_of = |text: &str| {
+            let ctx = egui::Context::default();
+            let mut w = 0.0;
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui(egui::vec2(200.0, 40.0), |ui| {
+                        price_pill(ui, crate::ui::icon::bandcamp, Some(text), egui::Color32::WHITE, true, true);
+                        w = ui.min_rect().width();
+                    });
                 });
             });
-        });
-        assert!((w - 200.0).abs() < 0.5, "pill is {w} wide in a 200 pt column");
+            w
+        };
+        let long = width_of("Vinyl preorder €1,000.00 · 3 left · Digital, name your price");
+        assert!(long <= 200.5, "pill is {long} wide in a 200 pt column");
+        let short = width_of("€5.00");
+        assert!(short < 120.0, "a short price makes a {short} pt pill");
     }
 
     fn offer(id: u64, seller: &str, price: f64, cond: Option<&str>, ship: Option<f64>) -> SellerOffer {
