@@ -1794,7 +1794,7 @@ impl App {
             // window's bottom edge (a short laptop window), never below a
             // few rows.
             let room = m.ui().ctx().screen_rect().bottom() - m.ui().cursor().top() - 60.0;
-            m.scroll(room.clamp(120.0, 248.0), |m| {
+            m.scroll_inset(room.clamp(120.0, 248.0), space::S2, |m| {
                 for (k, (title, list, top)) in
                     [("Genres", &genres, 4), ("Styles", &styles, 8)].into_iter().enumerate()
                 {
@@ -1870,6 +1870,8 @@ impl App {
                 m.close();
             }
         }
+        // The list scrolls under the panel's edge; this keeps it off the border.
+        m.ui().add_space(space::S3);
     }
 
     pub(crate) fn draw_vinyl(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

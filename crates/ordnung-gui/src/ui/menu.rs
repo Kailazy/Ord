@@ -549,6 +549,12 @@ impl MenuUi<'_> {
     /// Rows inside keep their place in the entrance cascade, and a `close()`
     /// from within still dismisses the menu.
     pub fn scroll(&mut self, max_height: f32, add: impl FnOnce(&mut MenuUi)) {
+        self.scroll_inset(max_height, 0.0, add);
+    }
+
+    /// [`Self::scroll`] held `right` points in from the panel's right edge,
+    /// so the scroll bar and the rows' details stand clear of the border.
+    pub fn scroll_inset(&mut self, max_height: f32, right: f32, add: impl FnOnce(&mut MenuUi)) {
         let since_open = self.since_open;
         let mut row = self.row;
         let mut close = false;
@@ -560,23 +566,27 @@ impl MenuUi<'_> {
         // that starts short could never grow to its rows (a ratchet, with a
         // scrollbar over a cut-off list). The minimum scrolled height sizes
         // the run from the content instead, up to the cap.
-        egui::ScrollArea::vertical()
-            .id_salt(salt)
-            .max_height(max_height)
-            .min_scrolled_height(max_height)
-            .show(self.ui, |ui| {
-                let mut m = MenuUi {
-                    ui,
-                    since_open,
-                    row,
-                    close: false,
-                    grid: None,
-                    scrolls: 0,
-                };
-                add(&mut m);
-                row = m.row;
-                close = m.close;
-            });
+        let mut rect = self.ui.available_rect_before_wrap();
+        rect.max.x -= right;
+        self.ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(salt)
+                .max_height(max_height)
+                .min_scrolled_height(max_height)
+                .show(ui, |ui| {
+                    let mut m = MenuUi {
+                        ui,
+                        since_open,
+                        row,
+                        close: false,
+                        grid: None,
+                        scrolls: 0,
+                    };
+                    add(&mut m);
+                    row = m.row;
+                    close = m.close;
+                });
+        });
         self.row = row;
         self.close |= close;
     }
