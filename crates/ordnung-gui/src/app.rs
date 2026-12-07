@@ -2923,7 +2923,7 @@ impl App {
         egui::TopBottomPanel::top("toolbar")
             .frame(
                 egui::Frame::side_top_panel(&ctx.style())
-                    .inner_margin(egui::Margin::symmetric(space::S3, crate::ui::tokens::density::get().bar_pad())),
+                    .inner_margin(egui::Margin::symmetric(space::S4, crate::ui::tokens::density::get().bar_pad())),
             )
             .show(ctx, |ui| {
                 // This row is the window's title bar (`main.rs` folds the
@@ -2932,7 +2932,7 @@ impl App {
                 // controls, so a press on any of them wins (egui takes the
                 // last widget placed on a spot as the top one).
                 let grab = ui.interact(
-                    ui.max_rect().expand(space::S3),
+                    ui.max_rect().expand(space::S4),
                     egui::Id::new("toolbar_grab"),
                     egui::Sense::click_and_drag(),
                 );
