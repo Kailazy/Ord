@@ -1398,11 +1398,20 @@ impl App {
             }
 
             // Beatgrid overlay: a faint line per beat, a brighter numbered one per
-            // bar, an orange one every 16-bar phrase. Drawn over the waveform,
-            // under the playhead.
+            // bar. Drawn over the waveform, under the playhead.
             if let Some(g) = grid {
                 if g.bpm > 0.0 && dur > 0.0 {
                     draw_beatgrid(painter, draw_rect, g, dur, (w0, w1));
+                }
+            }
+            // The Cue button's cue: the lane's one orange line.
+            if let Some(cue) = self.now_playing.as_ref().map(|n| n.main_cue_s).filter(|_| dur > 0.0) {
+                let x = draw_rect.left() + (cue / dur - w0) / span.max(f32::EPSILON) * draw_rect.width();
+                if draw_rect.x_range().contains(x) {
+                    painter.line_segment(
+                        [egui::pos2(x, draw_rect.top()), egui::pos2(x, draw_rect.bottom())],
+                        egui::Stroke::new(2.0, crate::ui::tokens::color::ORANGE),
+                    );
                 }
             }
             // Cue markers: lettered pads and memory ticks, loops as a wash.
@@ -1647,7 +1656,6 @@ fn draw_beatgrid(
     let label_every = if bar_px >= 30.0 { 1 } else if bar_px >= 7.0 { 4 } else { PHRASE_BARS };
     for (x, bar) in lines {
         let (col, w) = match bar {
-            Some(n) if (n - 1).rem_euclid(PHRASE_BARS) == 0 => (PHRASE_COL, 2.0),
             Some(_) => (egui::Color32::from_white_alpha(95), 1.2),
             None => (egui::Color32::from_white_alpha(30), 1.0),
         };
@@ -1667,10 +1675,8 @@ fn draw_beatgrid(
     }
 }
 
-/// Bars to a phrase: every sixteenth bar line is drawn as a phrase mark.
+/// Bars to a phrase: zoomed far out, only every sixteenth bar is numbered.
 const PHRASE_BARS: i64 = 16;
-/// The phrase mark's colour, the old downbeat orange.
-const PHRASE_COL: egui::Color32 = egui::Color32::from_rgba_premultiplied(210, 99, 33, 210);
 
 /// The lane's beatgrid for a cached analysis: bpm + first-beat position + downbeat
 /// phase (from the anchor beat's bar number). `get_analysis` returns the grid as
