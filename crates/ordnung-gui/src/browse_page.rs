@@ -532,92 +532,92 @@ fn label_about_ui(ui: &mut egui::Ui, about: &discogs::LabelDetail, out: &mut Bro
         return;
     }
     let name = |r: &discogs::NamedRef| crate::dig::strip_disambiguator(&r.name).to_string();
-    let family = about.parent.is_some() || !about.sublabels.is_empty();
-    if family {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let text = |ui: &mut egui::Ui, t: &str, ink| {
-                ui.label(egui::RichText::new(t).font(font::footnote()).color(ink));
-            };
-            // A name cut to the room left on the line, so a long one never
-            // widens the window.
-            let link = |ui: &mut egui::Ui, r: &discogs::NamedRef, out: &mut BrowseOut| {
-                let g = crate::ui::text::truncated(ui, name(r), font::footnote(), color::LABEL_2, ui.available_width(), false);
-                let (rect, _) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
-                if crate::ui::button::name_link_at(ui, rect, ui.id().with(("label-link", r.id)), g, color::LABEL_2).clicked() {
-                    out.act = Some(Act::Label(r.clone()));
-                }
-            };
-            if let Some(p) = &about.parent {
-                text(ui, "Part of ", color::LABEL_2);
-                link(ui, p, out);
-                if !about.sublabels.is_empty() {
-                    text(ui, " · ", color::LABEL_3);
-                }
-            }
-            match about.sublabels.as_slice() {
-                [] => {}
-                [one] => {
-                    text(ui, "Sublabel ", color::LABEL_2);
-                    link(ui, one, out);
-                }
-                many => {
-                    let resp = crate::ui::button::inline(ui, &format!("{} sublabels", many.len()));
-                    crate::ui::menu::dropdown(&resp, 260.0, |m| {
-                        m.scroll(320.0, |m| {
-                            for r in many {
-                                if m.item(name(r)) {
-                                    out.act = Some(Act::Label(r.clone()));
-                                    m.close();
-                                }
-                            }
-                        })
-                    });
-                }
-            }
-        });
-    }
-    if !about.profile.is_empty() {
+    // Two quiet lines set tight: no row is held to a button's height.
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = space::S1;
+        ui.spacing_mut().interact_size.y = 0.0;
+        let family = about.parent.is_some() || !about.sublabels.is_empty();
         if family {
-            ui.add_space(space::S2);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let text = |ui: &mut egui::Ui, t: &str, ink| {
+                    ui.label(egui::RichText::new(t).font(font::footnote()).color(ink));
+                };
+                // A name cut to the room left on the line, so a long one never
+                // widens the window.
+                let link = |ui: &mut egui::Ui, r: &discogs::NamedRef, out: &mut BrowseOut| {
+                    let g = crate::ui::text::truncated(ui, name(r), font::footnote(), color::LABEL_2, ui.available_width(), false);
+                    let (rect, _) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
+                    if crate::ui::button::name_link_at(ui, rect, ui.id().with(("label-link", r.id)), g, color::LABEL_2).clicked() {
+                        out.act = Some(Act::Label(r.clone()));
+                    }
+                };
+                if let Some(p) = &about.parent {
+                    text(ui, "Part of ", color::LABEL_2);
+                    link(ui, p, out);
+                    if !about.sublabels.is_empty() {
+                        text(ui, " · ", color::LABEL_3);
+                    }
+                }
+                match about.sublabels.as_slice() {
+                    [] => {}
+                    [one] => {
+                        text(ui, "Sublabel ", color::LABEL_2);
+                        link(ui, one, out);
+                    }
+                    many => {
+                        let resp = crate::ui::button::inline(ui, &format!("{} sublabels", many.len()));
+                        crate::ui::menu::dropdown(&resp, 260.0, |m| {
+                            m.scroll(320.0, |m| {
+                                for r in many {
+                                    if m.item(name(r)) {
+                                        out.act = Some(Act::Label(r.clone()));
+                                        m.close();
+                                    }
+                                }
+                            })
+                        });
+                    }
+                }
+            });
         }
-        let id = egui::Id::new(("label-profile", about.id));
-        let open = ui.data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-        let ink = egui::TextFormat::simple(font::body(), color::LABEL_2);
-        let mut job = egui::text::LayoutJob::single_section(about.profile.clone(), ink.clone());
-        job.wrap.max_width = ui.available_width();
-        // The cut one reads as one run of prose, so its lines fill rather
-        // than stop at the first paragraph's full stop.
-        let mut cut = egui::text::LayoutJob::single_section(about.profile.split_whitespace().collect::<Vec<_>>().join(" "), ink);
-        cut.wrap.max_width = job.wrap.max_width;
-        cut.wrap.max_rows = 2;
-        cut.wrap.overflow_character = Some('…');
-        let cut = ui.fonts(|f| f.layout_job(cut));
-        // Open, the whole profile scrolls under a cap so the run keeps its
-        // room; shut, it is cut short and a click opens it.
-        let (resp, more) = if open {
-            let cap = ui.available_height() * 0.4;
-            let r = egui::ScrollArea::vertical()
-                .id_salt(id)
-                .max_height(cap)
-                .min_scrolled_height(0.0)
-                .show(ui, |ui| ui.add(egui::Label::new(job).sense(egui::Sense::click())));
-            (r.inner, true)
-        } else {
-            let elided = cut.elided;
-            (ui.add(egui::Label::new(cut).sense(egui::Sense::click())), elided)
-        };
-        if more {
-            let resp = resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_note(if open { "Show less" } else { "Read all" });
-            if resp.clicked() {
-                ui.data_mut(|d| d.insert_temp(id, !open));
+        if !about.profile.is_empty() {
+            let id = egui::Id::new(("label-profile", about.id));
+            let open = ui.data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+            let ink = egui::TextFormat::simple(font::footnote(), color::LABEL_2);
+            let mut job = egui::text::LayoutJob::single_section(about.profile.clone(), ink.clone());
+            job.wrap.max_width = ui.available_width();
+            // The cut one reads as one run of prose, so its lines fill rather
+            // than stop at the first paragraph's full stop.
+            let mut cut = egui::text::LayoutJob::single_section(about.profile.split_whitespace().collect::<Vec<_>>().join(" "), ink);
+            cut.wrap.max_width = job.wrap.max_width;
+            cut.wrap.max_rows = 2;
+            cut.wrap.overflow_character = Some('…');
+            let cut = ui.fonts(|f| f.layout_job(cut));
+            // Open, the whole profile scrolls under a cap so the run keeps its
+            // room; shut, it is cut short and a click opens it.
+            let (resp, more) = if open {
+                let cap = ui.available_height() * 0.4;
+                let r = egui::ScrollArea::vertical()
+                    .id_salt(id)
+                    .max_height(cap)
+                    .min_scrolled_height(0.0)
+                    .show(ui, |ui| ui.add(egui::Label::new(job).sense(egui::Sense::click())));
+                (r.inner, true)
+            } else {
+                let elided = cut.elided;
+                (ui.add(egui::Label::new(cut).sense(egui::Sense::click())), elided)
+            };
+            if more {
+                let resp = resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_note(if open { "Show less" } else { "Read all" });
+                if resp.clicked() {
+                    ui.data_mut(|d| d.insert_temp(id, !open));
+                }
             }
         }
-    }
-    ui.add_space(space::S4);
-    ui.separator();
+    });
     ui.add_space(space::S2);
 }
 
@@ -1195,10 +1195,8 @@ impl App {
     pub(crate) fn browse_rows_ui(ui: &mut egui::Ui, snap: &BrowseSnap, out: &mut BrowseOut) {
         let (thread, page, pages, loading) = (snap.thread, snap.page, snap.pages, snap.loading);
         let (error, rows) = (&snap.error, &snap.rows);
-        // A label's header sits right under the title.
-        if snap.about.is_none() {
-            ui.add_space(6.0);
-        }
+        // A label's header sits right under the title, into its clearance.
+        ui.add_space(if snap.about.is_some() { -crate::ui::tokens::space::S2 } else { 6.0 });
         if let Some(e) = &error {
             ui.label(egui::RichText::new(e).weak());
             ui.add_space(4.0);
