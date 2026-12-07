@@ -149,6 +149,9 @@ pub struct Config {
     /// `"playlists"`, `"crates"`, `"tags"`. Stored as what is hidden so the
     /// default, and every older config, shows every list.
     pub nav_collapsed: Vec<String>,
+    /// Height of the sidebar's crate list, set by dragging the divider between
+    /// the vinyl and library sections. `None` sizes it to its rows.
+    pub nav_crates_height: Option<f32>,
     /// Which of the inspector drawer's two width tiers is in force:
     /// `"narrow"` or `"regular"` (the default). Like `nav_density`, a tier
     /// rather than a pixel width. See `InspectorDensity`.
@@ -761,6 +764,7 @@ impl Default for Config {
             export_db_id: 0,
             nav_density: crate::sidebar::NavDensity::Narrow,
             nav_collapsed: Vec::new(),
+            nav_crates_height: None,
             inspector_density: crate::inspector::InspectorDensity::Expanded,
             inspector_open: false,
             double_click: vec![DoubleClick::Inspector.key().to_string()],
@@ -1236,6 +1240,7 @@ mod tests {
             export_comment: ExportComment::NotesAndTags,
             nav_density: NavDensity::Icon,
             nav_collapsed: ["playlists", "crates", "tags"].map(String::from).to_vec(),
+            nav_crates_height: Some(120.0),
             inspector_density: InspectorDensity::Compact,
             inspector_open: true,
             double_click: ["play", "release"].map(String::from).to_vec(),

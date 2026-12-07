@@ -165,6 +165,27 @@ pub fn rule(ui: &mut egui::Ui) {
         .rect_filled(rect, 0.0, color::separator_opaque());
 }
 
+/// The draggable seam between the sidebar's two libraries: a grab strip
+/// around a hairline. `line` keeps the hairline up at rest; without it the
+/// line only shows under the pointer.
+pub fn divider(ui: &mut egui::Ui, line: bool) -> egui::Response {
+    let w = ui.available_width();
+    // A fixed id: the list above it changes how many widgets precede this one,
+    // and an automatic id would drop the drag halfway.
+    let (_, rect) = ui.allocate_space(egui::vec2(w, space::S4));
+    let resp = ui.interact(rect, egui::Id::new("nav_divider"), egui::Sense::click_and_drag());
+    let live = resp.hovered() || resp.dragged();
+    if live {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    if line || live {
+        let ink = if live { color::LABEL_3 } else { color::separator_opaque() };
+        let hair = egui::Rect::from_center_size(rect.center(), egui::vec2(w, 1.0));
+        ui.painter().rect_filled(hair, 0.0, ink);
+    }
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

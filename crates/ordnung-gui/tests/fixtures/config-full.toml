@@ -60,6 +60,7 @@ nav_collapsed = [
     "crates",
     "tags",
 ]
+nav_crates_height = 120.0
 inspector_density = "narrow"
 inspector_open = true
 double_click = [

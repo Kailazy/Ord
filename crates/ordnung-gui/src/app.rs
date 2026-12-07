@@ -3835,6 +3835,9 @@ impl App {
                 // the rail has no captions to fold, so it shows every list.
                 let collapsed = self.config.nav_collapsed.clone();
                 let open = move |key: &str| density.icons_only() || !collapsed.iter().any(|c| c == key);
+                /// The shortest the dragged crate list gets: about two rows.
+                const MIN_CRATES: f32 = 48.0;
+
                 // Header for a section: the small-caps caption every panel in
                 // the app uses (see `sidebar::section_caption`).
                 let section_caption = |ui: &mut egui::Ui, text: &str| {
@@ -4121,6 +4124,15 @@ impl App {
                 // leading when vinyl is primary, a compact pinned row otherwise.
                 let crate_sets = self.crate_sets.clone();
                 let vinyl_tab = self.vinyl_tab;
+                // The crate list's height is what the divider between the two
+                // libraries moves. Held back on a short window so the dragged
+                // height never swallows the playlists.
+                let max_crates = (ui.max_rect().height() - 320.0).max(MIN_CRATES);
+                let crates_height = self.config.nav_crates_height.map(|h| h.min(max_crates));
+                let drawn_crates = std::cell::Cell::new(0.0);
+                // The divider, and which way a drag grows the crates.
+                let resizable = !density.icons_only() && open("crates");
+                let mut divider = None;
                 let draw_vinyl_tile = |ui: &mut egui::Ui,
                                        view: &mut LibraryView,
                                        lead: bool,
@@ -4226,23 +4238,37 @@ impl App {
                             *sidebar_action = Some(SidebarAction::ToggleSection("crates"));
                         }
                     }
-                    if open("crates") && crate_sets.iter().any(|c| c.kind == CrateKind::Crate) {
-                        let out = egui::ScrollArea::vertical()
-                            .id_salt("nav_crates_scroll")
-                            .max_height(if lead { 260.0 } else { 180.0 })
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                crate::sidebar::draw_crate_rows(
-                                    ui,
-                                    density,
-                                    &crate_sets,
-                                    CrateKind::Crate,
-                                    view,
-                                    renaming,
-                                    sidebar_action,
-                                );
-                            });
-                        crate::sidebar::scroll_fades(ui, &out, out.inner_rect.top());
+                    let any = crate_sets.iter().any(|c| c.kind == CrateKind::Crate);
+                    if open("crates") && (any || crates_height.is_some()) {
+                        let mut list = |ui: &mut egui::Ui| {
+                            let out = egui::ScrollArea::vertical()
+                                .id_salt("nav_crates_scroll")
+                                .max_height(crates_height.unwrap_or(if lead { 260.0 } else { 180.0 }))
+                                .min_scrolled_height(MIN_CRATES)
+                                .auto_shrink([false, crates_height.is_none()])
+                                .show(ui, |ui| {
+                                    crate::sidebar::draw_crate_rows(
+                                        ui,
+                                        density,
+                                        &crate_sets,
+                                        CrateKind::Crate,
+                                        view,
+                                        renaming,
+                                        sidebar_action,
+                                    );
+                                });
+                            crate::sidebar::scroll_fades(ui, &out, out.inner_rect.top());
+                            // The rows as shown: `inner_rect` is the room offered.
+                            drawn_crates.set(out.content_size.y.min(out.inner_rect.height()));
+                        };
+                        match crates_height {
+                            // Asked for outright: a panel only offers last
+                            // frame's height, which would stop it growing.
+                            Some(h) => {
+                                ui.allocate_ui(egui::vec2(ui.available_width(), h), list);
+                            }
+                            None => list(ui),
+                        }
                     }
                 };
 
@@ -4264,9 +4290,13 @@ impl App {
                                 draw_vinyl_tile(ui, &mut self.view, true, &mut sidebar_action, &mut self.renaming);
                                 // One hairline parts the two libraries;
                                 // within a library, space alone parts lists.
-                                ui.add_space(space::S2);
-                                crate::ui::sidebar::rule(ui);
-                                ui.add_space(space::S2);
+                                if resizable {
+                                    divider = Some((crate::ui::sidebar::divider(ui, true), 1.0));
+                                } else {
+                                    ui.add_space(space::S2);
+                                    crate::ui::sidebar::rule(ui);
+                                    ui.add_space(space::S2);
+                                }
                                 draw_library_group(ui, &mut self.view, &mut sidebar_action);
                             }
                         }
@@ -4282,7 +4312,12 @@ impl App {
                     .frame(egui::Frame::none())
                     .show_separator_line(false)
                     .show_inside(ui, |ui| {
-                        ui.add_space(space::S5);
+                        if resizable && nav_primary == NavPrimary::Digital {
+                            ui.add_space(space::S5 - space::S4);
+                            divider = Some((crate::ui::sidebar::divider(ui, false), -1.0));
+                        } else {
+                            ui.add_space(space::S5);
+                        }
                         // ── Devices (rail tier only) ──
                         // At the captioned tier, mounted volumes live in the
                         // source-tab strip at the top of the library group;
@@ -4474,6 +4509,22 @@ impl App {
                         // a pinned caption, when one is up.
                         crate::sidebar::scroll_fades(ui, &out, out.inner.map_or(out.inner_rect.top(), |p| p.bottom()));
                     });
+
+                if let Some((grip, grows)) = divider {
+                    if grip.dragged() {
+                        let from = crates_height.unwrap_or(drawn_crates.get());
+                        let to = from + grows * grip.drag_delta().y;
+                        self.config.nav_crates_height = Some(to.clamp(MIN_CRATES, max_crates));
+                        ui.ctx().request_repaint();
+                    }
+                    // Double-click hands the list back to its rows.
+                    if grip.double_clicked() {
+                        self.config.nav_crates_height = None;
+                    }
+                    if grip.drag_stopped() || grip.double_clicked() {
+                        let _ = self.config.save();
+                    }
+                }
             });
         self.nav = nav_state;
         if nav_panel.committed {
