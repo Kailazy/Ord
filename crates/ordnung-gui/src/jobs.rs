@@ -703,7 +703,7 @@ impl App {
         let tail = self.vinyl_tail_tx.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         thread::spawn(move || {
-            run_refresh_vinyl(db, token, username, cancel, true, ledger, tail, ctx)
+            run_refresh_vinyl(db, token, username, cancel, true, ledger, tail.clone(), tail, ctx)
         });
     }
 
@@ -715,13 +715,11 @@ impl App {
         let Some(token) = self.require_token() else {
             return;
         };
-        // Cancellable because the price phase is one rate-limited request per
-        // record — minutes on a first sync. Stopping keeps everything fetched so
-        // far; the next refresh resumes with what's still unpriced.
         let ledger = self.vinyl_confirmed.clone();
         let username = self.config.discogs_username.trim().to_string();
+        let tail = self.vinyl_tail_tx.clone();
         self.vinyl_syncing = self.spawn_job(ctx, "Syncing vinyl collection and wantlist…", true, move |db, cancel, tx, ctx| {
-            run_refresh_vinyl(db, token, username, cancel, false, ledger, tx, ctx)
+            run_refresh_vinyl(db, token, username, cancel, false, ledger, tx, tail, ctx)
         });
     }
 
@@ -3117,11 +3115,9 @@ pub(crate) fn run_import_genredb(
 /// covers for records that don't have one cached yet. Covers stream in with
 /// determinate progress so the grid fills as the run proceeds.
 ///
-/// The last phase looks up each record's lowest marketplace price (what the
-/// vinyl view's price sort reads), skipping any priced recently enough. That's
-/// one rate-limited request per record, so it's the long pole on a first sync —
-/// hence `cancel`: stopping there keeps everything already fetched, and the next
-/// refresh picks up the records that never got a price.
+/// The job ends there (`Done` on `tx`). What follows is the price sweep, see
+/// [`sweep_vinyl_prices`], which runs on quietly and reports on `tail`.
+/// `cancel` stops the sync between requests and keeps everything fetched.
 ///
 /// `quiet` runs the whole sync silently: no phase lines, no progress bar, no
 /// closing tally (the job still reports `Done` so the grid reloads) — used by
@@ -3135,6 +3131,7 @@ pub(crate) fn run_refresh_vinyl(
     quiet: bool,
     ledger: Ledger,
     tx: Sender<JobMsg>,
+    tail: Sender<JobMsg>,
     ctx: egui::Context,
 ) {
     let Some(catalog) = open_or_fail(&db, &tx, &ctx) else {
@@ -3243,58 +3240,6 @@ pub(crate) fn run_refresh_vinyl(
     let uncached = catalog.vinyl_releases_missing_detail().unwrap_or_default();
     let detailed = cache_release_details(&catalog, &client, &uncached, &cancel, &tx, &ctx, quiet);
 
-    // Prices last: one rate-limited request each, and everything above is
-    // already usable without them.
-    let stale: Vec<(VinylList, u64, u64)> = [VinylList::Collection, VinylList::Wantlist]
-        .into_iter()
-        .flat_map(|list| {
-            catalog
-                .vinyl_prices_to_refresh(list, VINYL_PRICE_MAX_AGE_SECS)
-                .unwrap_or_default()
-                .into_iter()
-                .map(move |(instance_id, release_id)| (list, instance_id, release_id))
-        })
-        .collect();
-    let price_total = stale.len();
-    let mut priced = 0usize;
-    for (i, (list, instance_id, release_id)) in stale.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        if !quiet {
-            let _ = tx.send(JobMsg::Status(format!(
-                "Checking Discogs prices… ({}/{price_total})",
-                i + 1
-            )));
-            let _ = tx.send(JobMsg::Progress {
-                done: i,
-                total: price_total,
-            });
-            ctx.request_repaint();
-        }
-        // A failed lookup is left unstamped so the next refresh retries it; a
-        // successful one that found nothing for sale is stamped as checked.
-        if let Ok(price) = client.marketplace_price(*release_id) {
-            let ok = catalog
-                .set_vinyl_price(
-                    *list,
-                    *instance_id,
-                    price.as_ref().map(|p| p.value),
-                    price.as_ref().map(|p| p.currency.as_str()),
-                )
-                .is_ok();
-            if ok && price.is_some() {
-                priced += 1;
-            }
-        }
-    }
-    if price_total > 0 && !quiet {
-        let _ = tx.send(JobMsg::Progress {
-            done: price_total,
-            total: price_total,
-        });
-    }
-
     let removed_note = if removed > 0 {
         format!(", {removed} removed")
     } else {
@@ -3313,17 +3258,76 @@ pub(crate) fn run_refresh_vinyl(
         String::new()
     } else {
         format!(
-            "Vinyl synced: {}, {} wantlisted{removed_note}, {}, {}, {}{stopped}.{}",
+            "Vinyl synced: {}, {} wantlisted{removed_note}, {}, {}{stopped}.{}",
             util::count(records.len(), "record"),
             wants.as_ref().map_or(0, Vec::len),
             util::count(fetched, "new cover"),
             util::count(detailed, "song list"),
-            util::count(priced, "price"),
             wants_failed.map(|e| format!(" {e}")).unwrap_or_default()
         )
     };
     let _ = tx.send(JobMsg::Done(done));
     ctx.request_repaint();
+
+    // Prices last, after `Done`: one rate-limited request each (minutes when
+    // a month's worth has aged out), and everything above is already usable
+    // without them. So the job slot and the status bar are free by now and
+    // the sweep reports on `tail`, which nothing waits on.
+    sweep_vinyl_prices(&catalog, &client, &cancel, &tail, &ctx);
+}
+
+/// Look up the lowest marketplace price for every record whose cached one is
+/// missing or aged out, quietly: `tail` only hears `VinylChanged`, every
+/// [`PRICE_RELOAD_EVERY`] prices and at the end, so the grid picks them up.
+///
+/// One sweep at a time. A second caller (a Refresh clicked while the startup
+/// sync is still pricing) waits, then reads its work list fresh, so it only
+/// asks for what the first left behind instead of doubling every request.
+fn sweep_vinyl_prices(
+    catalog: &Catalog,
+    client: &discogs::Client,
+    cancel: &AtomicBool,
+    tail: &Sender<JobMsg>,
+    ctx: &egui::Context,
+) {
+    static SWEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    const PRICE_RELOAD_EVERY: usize = 20;
+    let _one = SWEEPING.lock();
+    let stale: Vec<(VinylList, u64, u64)> = [VinylList::Collection, VinylList::Wantlist]
+        .into_iter()
+        .flat_map(|list| {
+            catalog
+                .vinyl_prices_to_refresh(list, VINYL_PRICE_MAX_AGE_SECS)
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |(instance_id, release_id)| (list, instance_id, release_id))
+        })
+        .collect();
+    let changed = || {
+        let _ = tail.send(JobMsg::VinylChanged);
+        ctx.request_repaint();
+    };
+    for (i, (list, instance_id, release_id)) in stale.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        // A failed lookup is left unstamped so the next refresh retries it; a
+        // successful one that found nothing for sale is stamped as checked.
+        if let Ok(price) = client.marketplace_price(*release_id) {
+            let _ = catalog.set_vinyl_price(
+                *list,
+                *instance_id,
+                price.as_ref().map(|p| p.value),
+                price.as_ref().map(|p| p.currency.as_str()),
+            );
+        }
+        if (i + 1) % PRICE_RELOAD_EVERY == 0 {
+            changed();
+        }
+    }
+    if !stale.is_empty() {
+        changed();
+    }
 }
 
 /// Apply one [`VinylEdit`] to the user's Discogs account, mirror it into the
