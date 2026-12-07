@@ -601,6 +601,14 @@ impl App {
             s.hidden = false;
             return;
         }
+        // Opening, not swapping records in a sheet that is up: it goes
+        // beside a run window, never over it.
+        if crate::ui::glass::opening(ctx, sheet_glass()) {
+            let w = egui::AreaState::load(ctx, sheet_window())
+                .and_then(|s| s.size)
+                .map_or(SHEET_W + ctx.style().spacing.window_margin.sum().x, |s| s.x);
+            self.make_room_for_sheet(ctx, w);
+        }
         self.stop_sheet_video();
         self.vinyl_sheet = Some(VinylSheet {
             key: None,
@@ -1721,6 +1729,10 @@ impl App {
         // a row click in the same frame don't shadow each other.
         let mut video_act: Option<VideoAct> = None;
         let mut open = true;
+        let beside = self
+            .run_window_rect(ctx)
+            .filter(|_| pane == SheetPane::Tracks)
+            .map(|r| r.translate(egui::vec2(self.run_nudge, 0.0)));
 
         crate::ui::window::Window::new(format!("{artist} — {title}"))
             // Not the old `vinyl-sheet`: egui keeps the window's height
@@ -1732,6 +1744,8 @@ impl App {
             // Every record's sheet opens centred until one is dragged
             // aside; from then on they all open where it was left.
             .spawn_with(egui::Id::new("vinyl-sheet-spawn"))
+            // Unless a run stands as a window: then beside it.
+            .beside(beside)
             .open(&mut open)
             // The header under the cover names the record; a title bar
             // would say it twice.

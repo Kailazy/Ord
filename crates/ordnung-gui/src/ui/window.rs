@@ -51,6 +51,9 @@ pub fn raise(ctx: &egui::Context, id: egui::Id) {
     ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
 }
 
+/// The gap between two windows placed side by side (see [`Window::beside`]).
+pub const BESIDE_GAP: f32 = space::S4;
+
 /// Half the side of the square a corner grip answers to: a little more
 /// than egui's own, so the corner is caught without aiming for the pixel.
 /// Set into the style by `theme`, read back from it here so the blockers
@@ -85,6 +88,8 @@ pub struct Window<'o> {
     inner_margin: Option<egui::Margin>,
     glass: Option<egui::Id>,
     spawn: Option<egui::Id>,
+    beside: Option<egui::Rect>,
+    nudge: f32,
 }
 
 impl<'o> Window<'o> {
@@ -104,6 +109,8 @@ impl<'o> Window<'o> {
             inner_margin: None,
             glass: None,
             spawn: None,
+            beside: None,
+            nudge: 0.0,
             mark: None,
         }
     }
@@ -251,6 +258,21 @@ impl<'o> Window<'o> {
         self
     }
 
+    /// Open at the right of this rect (a window already up that this one
+    /// must not cover), level with it, wherever the family was last left.
+    /// Free to drag after, like any centred window.
+    pub fn beside(mut self, rect: Option<egui::Rect>) -> Self {
+        self.beside = rect;
+        self
+    }
+
+    /// Moved this far sideways this pass, as a drag would move it: to make
+    /// room for a window opening [`beside`](Self::beside) it.
+    pub fn nudge(mut self, dx: f32) -> Self {
+        self.nudge = dx;
+        self
+    }
+
     /// A tighter or looser content inset than the standard window margin.
     pub fn inner_margin(mut self, margin: egui::Margin) -> Self {
         self.inner_margin = Some(margin);
@@ -365,6 +387,8 @@ impl<'o> Window<'o> {
         let spawn = self.spawn;
         let remembered = spawn.and_then(|f| ctx.data(|d| d.get_temp::<egui::Pos2>(f)));
         let held = if opening { None } else { last_rect };
+        let dragged_by = moved;
+        let moved = moved + egui::vec2(self.nudge, 0.0);
         let resizing = held.is_some() && grip_dragged(ctx, id);
         w = match (self.place, held) {
             (Place::Center | Place::At(..), Some(r)) if resizing => {
@@ -380,6 +404,9 @@ impl<'o> Window<'o> {
             (Place::At(pivot, _), Some(r)) => {
                 w.pivot(pivot).current_pos(pivot.pos_in_rect(&r) + moved)
             }
+            (Place::Center, None) if opening && self.beside.is_some() => w
+                .pivot(egui::Align2::LEFT_CENTER)
+                .current_pos(self.beside.unwrap().right_center() + egui::vec2(BESIDE_GAP, 0.0)),
             // Where the family was left, on the pass it opens.
             (Place::Center, None) if opening && remembered.is_some() => w
                 .pivot(egui::Align2::LEFT_TOP)
@@ -490,7 +517,7 @@ impl<'o> Window<'o> {
             // A drag by the user, on the frame or a grip blocker, is where
             // the family opens from now on. The window's own size changes
             // and a resize leave the corner alone.
-            let dragged = moved != egui::Vec2::ZERO
+            let dragged = dragged_by != egui::Vec2::ZERO
                 || ctx
                     .read_response(id.with("move"))
                     .is_some_and(|r| r.dragged());

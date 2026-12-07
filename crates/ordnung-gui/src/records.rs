@@ -553,8 +553,8 @@ impl App {
                 );
             }
             Pick::Run(run) => {
-                // An open sheet would keep the run parked behind it (a run
-                // only draws as a window with no sheet up), so step off the
+                // An open sheet may hold this run as its pane, where it
+                // would stay unseen behind the tracks, so step off the
                 // sheet the way a view switch does: a rolling video follows
                 // as the record bar, an idle sheet goes.
                 if let Some(s) = self.vinyl_sheet.as_mut() {

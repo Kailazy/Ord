@@ -1941,6 +1941,9 @@ struct App {
     /// Runs opened earlier and since replaced, kept so a return to one
     /// shows at once (see `App::browse_restore`).
     browse_kept: Vec<browse_page::BrowsePanel>,
+    /// How far the run window moves on its next draw, to make room for a
+    /// record sheet opening beside it (see `make_room_for_sheet`).
+    run_nudge: f32,
     /// Receives the open browse page's fetches (the id resolution + first
     /// page, then page turns). Tagged with the thread and id, so a reply for a
     /// panel since re-pointed elsewhere is dropped.

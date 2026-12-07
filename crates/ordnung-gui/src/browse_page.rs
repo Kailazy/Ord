@@ -96,6 +96,9 @@ pub(crate) struct BrowsePanel {
     pub family: Vec<(discogs::NamedRef, bool)>,
     /// A label's profile, parent and sublabels, once read. An artist has none.
     pub about: Option<discogs::LabelDetail>,
+    /// The record sheet has shown this run as its pane: it is drawn there,
+    /// not as a window, while that sheet is up (see `draw_browse_page`).
+    pub in_sheet: bool,
 }
 
 impl BrowsePanel {
@@ -577,7 +580,30 @@ fn browse_window() -> egui::Id {
     egui::Id::new("browse-page")
 }
 
+/// How far a run window moves sideways (left, never past the screen's
+/// edge) so a record sheet `sheet_w` wide fits at its right.
+fn room_for_sheet(screen: egui::Rect, run: egui::Rect, sheet_w: f32) -> f32 {
+    let gap = crate::ui::window::BESIDE_GAP;
+    let short = screen.right() - gap - sheet_w - gap - run.right();
+    short.max(screen.left() + gap - run.left()).min(0.0)
+}
+
 impl App {
+    /// Where the run stands while it is a window of its own, not a pane
+    /// of the record sheet: what a sheet opening now must not cover.
+    pub(crate) fn run_window_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+        self.browse_panel.as_ref().filter(|p| !p.in_sheet)?;
+        egui::AreaState::load(ctx, browse_window()).map(|s| s.rect())
+    }
+
+    /// A record sheet `sheet_w` wide is about to open beside the run
+    /// window (see `draw_vinyl_sheet`): the run moves over if it must.
+    pub(crate) fn make_room_for_sheet(&mut self, ctx: &egui::Context, sheet_w: f32) {
+        if let Some(run) = self.run_window_rect(ctx) {
+            self.run_nudge = room_for_sheet(ctx.screen_rect(), run, sheet_w);
+        }
+    }
+
     /// Swap in the run asked for when it was open earlier this session: a
     /// run another one replaces is parked, not dropped, so artist → label
     /// → artist costs no second fetch. `id` 0 matches a label by name, as
@@ -635,6 +661,7 @@ impl App {
             run_pages: 0,
             family: Vec::new(),
             about: None,
+            in_sheet: false,
         });
         let token = self.discogs_token();
         let db = self.db_path.clone();
@@ -693,6 +720,7 @@ impl App {
             run_pages: 0,
             family: Vec::new(),
             about: None,
+            in_sheet: false,
         });
         self.fetch_browse_page(1);
     }
@@ -827,10 +855,15 @@ impl App {
 
     /// Draw the open browse page, if any.
     pub(crate) fn draw_browse_page(&mut self, ctx: &egui::Context) {
-        // While a record sheet is open the run is one of its panes (see
-        // `draw_vinyl_sheet`), never a window over it.
-        if self.vinyl_sheet.as_ref().is_some_and(|s| !s.hidden) {
-            return;
+        // A run the record sheet shows as its pane (see `draw_vinyl_sheet`)
+        // is the sheet's until the sheet goes, never also a window. A run
+        // standing as a window stays up beside a record opened from it.
+        let sheet_pane = self.vinyl_sheet.as_ref().filter(|s| !s.hidden).map(|s| s.pane);
+        if let Some(p) = self.browse_panel.as_mut() {
+            p.in_sheet = sheet_pane.is_some_and(|pane| p.in_sheet || pane == crate::vinyl_sheet::SheetPane::Run);
+            if p.in_sheet {
+                return;
+            }
         }
         let Some(snap) = self.browse_snapshot() else {
             return;
@@ -844,6 +877,7 @@ impl App {
             .open(&mut open)
             .resizable_height()
             .default_width(PANEL_W)
+            .nudge(std::mem::take(&mut self.run_nudge))
             .mark(crate::ui::window::Mark {
                 glyph: crate::ui::phosphor_icons::named(crate::ui::phosphor_icons::app::SHUFFLE),
                 tip: "Play a random song",
@@ -1511,6 +1545,19 @@ mod tests {
     /// records-only collector. The filter would leave the page blank, so every
     /// format is shown instead; a page with any record on it still shows only
     /// the records.
+    #[test]
+    fn room_for_sheet_moves_the_run_only_as_far_as_it_must() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        let run = |left: f32| egui::Rect::from_min_size(egui::pos2(left, 150.0), egui::vec2(580.0, 600.0));
+        // Centred: over by what the sheet and its gaps lack at the right.
+        assert_eq!(room_for_sheet(screen, run(430.0), 648.0), -242.0);
+        // Already clear of the sheet: left alone.
+        assert_eq!(room_for_sheet(screen, run(100.0), 648.0), 0.0);
+        // A screen too narrow for both: to the edge, no further.
+        let narrow = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 680.0));
+        assert_eq!(room_for_sheet(narrow, run(260.0), 648.0), -248.0);
+    }
+
     /// Discogs lists a run by role, each group starting over at the first
     /// year; by date the groups interleave into one timeline, by alias the
     /// artist's own records lead, then each other name A to Z, then others'.
