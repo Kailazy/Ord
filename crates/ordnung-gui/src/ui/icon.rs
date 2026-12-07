@@ -587,6 +587,35 @@ pub fn check(p: &egui::Painter, c: egui::Pos2, col: egui::Color32, r: f32, strok
     ));
 }
 
+// --- Shop marks ------------------------------------------------------------
+//
+// The two shops a record sheet prices a record at, each by its own mark so
+// the price needs no word in front of it. Drawn from geometry like the shelf
+// marks below: the icon face has neither.
+
+/// Discogs: a record, one groove around the spindle.
+pub fn discogs(p: &egui::Painter, c: egui::Pos2, r: f32, ink: egui::Color32) {
+    let stroke = egui::Stroke::new((r * 0.2).max(1.0), ink);
+    p.circle_stroke(c, r - stroke.width / 2.0, stroke);
+    p.circle_stroke(c, r * 0.5, stroke);
+    p.circle_filled(c, r * 0.18, ink);
+}
+
+/// Bandcamp: the slanted bar.
+pub fn bandcamp(p: &egui::Painter, c: egui::Pos2, r: f32, ink: egui::Color32) {
+    let (h, slant) = (r * 0.56, r * 0.62);
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(c.x - r, c.y + h),
+            egui::pos2(c.x - r + slant, c.y - h),
+            egui::pos2(c.x + r, c.y - h),
+            egui::pos2(c.x + r - slant, c.y + h),
+        ],
+        ink,
+        egui::Stroke::NONE,
+    ));
+}
+
 // --- Shelf marks -----------------------------------------------------------
 //
 // The two Discogs shelves have one mark each, drawn here and nowhere else, so

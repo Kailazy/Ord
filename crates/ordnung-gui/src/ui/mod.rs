@@ -139,7 +139,7 @@ pub fn ghost_w(i: usize, base: f32, span: usize) -> f32 {
 }
 
 /// A ghost bar `w` wide centred on `line`'s left edge and middle.
-fn ghost_bar(ui: &egui::Ui, left_mid: egui::Pos2, w: f32) {
+pub fn ghost_bar(ui: &egui::Ui, left_mid: egui::Pos2, w: f32) {
     let h = 2.0 * tokens::radius::XS;
     let bar = egui::Rect::from_min_size(left_mid - egui::vec2(0.0, h / 2.0), egui::vec2(w, h));
     ui.painter().rect_filled(bar, tokens::radius::XS, ghost_ink(ui));

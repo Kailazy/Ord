@@ -1549,13 +1549,15 @@ impl App {
             .unwrap_or_default();
         // Always a line, since it doubles as the link to the release page.
         let price_line = match &self.vinyl_sheet.as_ref().unwrap().price {
-            PriceState::Ready(Some(p)) => format!("From {}", fmt_market_price(p)),
+            // The plus marks a floor: dearer copies exist.
+            PriceState::Ready(Some(p)) => format!("{}+", fmt_market_price(p)),
             PriceState::Ready(None) | PriceState::Elsewhere { .. } => "No copies for sale".to_string(),
             // A ghost stands in the slot (see `price_loading`).
             PriceState::Loading => String::new(),
             PriceState::Idle | PriceState::Failed => "Price unknown".to_string(),
         };
         let price_loading = matches!(self.vinyl_sheet.as_ref().unwrap().price, PriceState::Loading);
+        let for_sale = matches!(self.vinyl_sheet.as_ref().unwrap().price, PriceState::Ready(Some(_)));
         // The concrete copy this sheet was opened on (a seller card): what
         // that shop wants for it, at what grading. Snapshot like `alt` so the
         // window closure doesn't borrow the sheet.
@@ -1946,128 +1948,67 @@ impl App {
                             crate::ui::ghost_line(ui, 160.0, egui::TextStyle::Small);
                         }
                         // What it costs, right under what it is: the sheet is
-                        // where the buy decision happens. Set as a table, one
-                        // row per source: its name, its price (the link to
-                        // its page), and the tool that goes with it (the
+                        // where the buy decision happens. One pill per source,
+                        // all the same shape (see `price_pill`): the shop's
+                        // mark and the price are the link to its page, and
+                        // the chevron opens the tool that goes with it (the
                         // shops you follow that stock it, another pressing,
-                        // Bandcamp's formats). Every price slot is as wide as
-                        // the longest Discogs reading, so the two prices and
-                        // their chips line up and nothing moves when the
-                        // answers land. The rows are there from the first
-                        // frame; the copy a seller card opened is known then.
+                        // Bandcamp's formats). The pills are there from the
+                        // first frame, so nothing moves when the answers
+                        // land; the copy a seller card opened is known then.
                         ui.add_space(4.0);
                         let price_ink = crate::ui::tokens::color::POSITIVE;
-                        let body = crate::ui::tokens::font::body();
-                        let text_w = |ui: &egui::Ui, s: &str| {
-                            ui.fonts(|f| f.layout_no_wrap(s.to_owned(), body.clone(), price_ink).size().x)
-                        };
-                        let word_w = ["Discogs", "This copy", "Bandcamp"]
-                            .into_iter()
-                            .map(|w| text_w(ui, w))
-                            .fold(0.0, f32::max)
-                            + 12.0;
-                        let slot_w = text_w(ui, "No copies for sale") + 12.0;
-                        let source = |ui: &mut egui::Ui, word: &str| {
-                            let r = ui.label(egui::RichText::new(word).weak());
-                            ui.add_space(word_w - r.rect.width());
-                        };
-                        crate::ui::text_line(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            source(ui, "Discogs");
-                            let price_w = if price_loading {
-                                crate::ui::ghost_line(ui, 84.0, egui::TextStyle::Body);
-                                84.0
+                        let weak = ui.visuals().weak_text_color();
+                        let release_url = format!("https://www.discogs.com/release/{release_id}");
+                        let (link, tool) = price_pill(
+                            ui,
+                            crate::ui::icon::discogs,
+                            (!price_loading).then_some(price_line.as_str()),
+                            if for_sale { price_ink } else { weak },
+                            true,
+                            !stocked.is_empty() || alt.is_some(),
+                        );
+                        if link.on_hover_note("Open on discogs.com").clicked() {
+                            open_url(&release_url);
+                        }
+                        if let Some(tool) = tool {
+                            let tool = tool.on_hover_note(if stocked.is_empty() {
+                                "Another pressing of this record"
                             } else {
-                                let price = crate::ui::button::name_link(
-                                    ui,
-                                    &price_line,
-                                    body.clone(),
-                                    price_ink,
-                                )
-                                .on_hover_note("Open on discogs.com");
-                                if price.clicked() {
-                                    open_url(&format!("https://www.discogs.com/release/{release_id}"));
-                                }
-                                price.rect.width()
-                            };
-                            ui.add_space((slot_w - price_w).max(6.0));
-                            if !stocked.is_empty() {
-                                let shops = stocked
-                                    .iter()
-                                    .map(|r| r.seller.as_str())
-                                    .collect::<std::collections::BTreeSet<_>>()
-                                    .len();
-                                let label = if offer.is_some() {
-                                    format!("More from your shops ({shops})")
-                                } else {
-                                    format!("From your shops ({shops})")
-                                };
-                                let btn = crate::ui::button::compact_menu(ui, &label)
-                                    .on_hover_note(
-                                        "Copies in the shops you follow, cheapest first",
-                                    );
-                                crate::ui::menu::dropdown(&btn, 420.0, |m| {
-                                    for r in &stocked {
-                                        if m.item_detail(&r.label, &r.detail) {
-                                            let url = r.uri.clone().unwrap_or_else(|| {
-                                                format!(
-                                                    "https://www.discogs.com/release/{release_id}"
-                                                )
-                                            });
-                                            open_url(&url);
-                                            m.close();
-                                        }
+                                "Copies in the shops you follow, cheapest first"
+                            });
+                            crate::ui::menu::dropdown_right(&tool, 420.0, |m| {
+                                for r in &stocked {
+                                    if m.item_detail(&r.label, &r.detail) {
+                                        open_url(r.uri.as_deref().unwrap_or(&release_url));
+                                        m.close();
                                     }
-                                });
-                            } else if let Some((alt_fmt, alt_catno, alt_price)) = &alt {
+                                }
                                 // This pressing is a dead end, but another
                                 // isn't: offer it, rather than leaving "no
                                 // copies for sale" to imply the record can't
-                                // be bought. The note says which one.
-                                let mut what = alt_fmt.clone();
-                                if !alt_catno.trim().is_empty() {
-                                    what = format!("{what} · {alt_catno}");
-                                }
-                                if crate::ui::button::compact(
-                                    ui,
-                                    &format!("Other pressing from {alt_price}"),
-                                    false,
-                                )
-                                .on_hover_note(what)
-                                .clicked()
-                                {
-                                    act = Some(Act::OpenAlternative);
-                                }
-                            }
-                        });
-                        // The copy the user was actually looking at, when the
-                        // sheet was opened from a seller card: that shop's
-                        // price and grading, with the buy link one click away.
-                        if let Some((offer_line, offer_uri)) = &offer {
-                            crate::ui::text_line(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                source(ui, "This copy");
-                                let buy_w = text_w(ui, "Buy ↗") + 18.0;
-                                let galley = crate::ui::text::truncated(
-                                    ui,
-                                    offer_line.clone(),
-                                    body.clone(),
-                                    price_ink,
-                                    ui.available_width() - buy_w,
-                                    true,
-                                );
-                                let w = ui.label(galley).rect.width();
-                                ui.add_space((slot_w - w).max(6.0));
-                                if crate::ui::button::compact(ui, "Buy ↗", false)
-                                    .on_hover_note("Open this listing on discogs.com")
-                                    .clicked()
-                                {
-                                    let url = offer_uri.clone().unwrap_or_else(|| {
-                                        format!("https://www.discogs.com/release/{release_id}")
-                                    });
-                                    open_url(&url);
+                                // be bought. The detail says which one.
+                                if let Some((alt_fmt, alt_catno, alt_price)) = alt.as_ref().filter(|_| stocked.is_empty()) {
+                                    let mut what = alt_fmt.clone();
+                                    if !alt_catno.trim().is_empty() {
+                                        what = format!("{what} · {alt_catno}");
+                                    }
+                                    if m.item_detail(&format!("Other pressing from {alt_price}"), &what) {
+                                        act = Some(Act::OpenAlternative);
+                                        m.close();
+                                    }
                                 }
                             });
+                        }
+                        // The copy the user was actually looking at, when the
+                        // sheet was opened from a seller card: that shop's
+                        // price and grading, the pill the link to the listing.
+                        if let Some((offer_line, offer_uri)) = &offer {
+                            let (link, _) =
+                                price_pill(ui, crate::ui::icon::discogs, Some(offer_line.as_str()), price_ink, true, false);
+                            if link.on_hover_note("Open this listing on discogs.com").clicked() {
+                                open_url(offer_uri.as_deref().unwrap_or(&release_url));
+                            }
                         }
                         // The record new from the artist or label: a ghost
                         // until the lookup answers, then the price, or that
@@ -2076,65 +2017,24 @@ impl App {
                             Some((line, rows, page)) => (line.as_str(), rows.as_slice(), Some(page.as_str())),
                             None => ("—", &[][..], None),
                         };
-                        crate::ui::text_line(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            source(ui, "Bandcamp");
-                            let menu_w = if rows.len() > 1 {
-                                text_w(ui, "Formats ▾") + 18.0
-                            } else {
-                                0.0
-                            };
-                            let room = ui.available_width() - menu_w;
-                            // The whole line when it fits; else the longest
-                            // run of whole parts that does, cut at a " · "
-                            // with no ellipsis (the Formats chip says there is
-                            // more); mid-word only when not even the first
-                            // part fits.
-                            let fits = |s: &str| text_w(ui, s) <= room;
-                            let shown = if fits(line) {
-                                line.to_owned()
-                            } else {
-                                line.rmatch_indices(" · ")
-                                    .map(|(i, _)| &line[..i])
-                                    .find(|s| fits(s))
-                                    .map(str::to_owned)
-                                    .unwrap_or_else(|| {
-                                        crate::ui::text::truncated(
-                                            ui,
-                                            line,
-                                            body.clone(),
-                                            price_ink,
-                                            room,
-                                            true,
-                                        )
-                                        .rows
-                                        .first()
-                                        .map(|r| r.text())
-                                        .unwrap_or_default()
-                                    })
-                            };
-                            let Some(page) = page else {
-                                if bandcamp_pending {
-                                    crate::ui::ghost_line(ui, 56.0, egui::TextStyle::Body);
-                                } else {
-                                    ui.label(egui::RichText::new(shown).weak());
-                                }
-                                return;
-                            };
-                            let url = match rows {
-                                [one] => one.2.as_str(),
-                                _ => page,
-                            };
-                            let link = crate::ui::button::name_link(ui, &shown, body.clone(), price_ink)
-                                .on_hover_note("Open on Bandcamp");
-                            if link.clicked() {
-                                open_url(url);
+                        let (link, tool) = price_pill(
+                            ui,
+                            crate::ui::icon::bandcamp,
+                            (page.is_some() || !bandcamp_pending).then_some(line),
+                            if page.is_some() { price_ink } else { weak },
+                            page.is_some(),
+                            rows.len() > 1,
+                        );
+                        if let Some(page) = page {
+                            if link.on_hover_note("Open on Bandcamp").clicked() {
+                                open_url(match rows {
+                                    [one] => one.2.as_str(),
+                                    _ => page,
+                                });
                             }
-                            if rows.len() > 1 {
-                                ui.add_space((slot_w - link.rect.width()).max(6.0));
-                                let btn = crate::ui::button::compact_menu(ui, "Formats")
-                                    .on_hover_note("Formats on Bandcamp");
-                                crate::ui::menu::dropdown(&btn, 360.0, |m| {
+                            if let Some(tool) = tool {
+                                let tool = tool.on_hover_note("Formats on Bandcamp");
+                                crate::ui::menu::dropdown_right(&tool, 360.0, |m| {
                                     for (name, detail, url) in rows {
                                         if m.item_detail(name, detail) {
                                             open_url(url);
@@ -2148,7 +2048,7 @@ impl App {
                                     }
                                 });
                             }
-                        });
+                        }
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             // One control, two states, drawn rather than
@@ -3342,6 +3242,73 @@ enum RowHit {
     CopyLink(String),
 }
 
+/// One source's price on the sheet, as a split pill across the column: the
+/// shop's `mark` and the price are one half, the link to the page when
+/// `linked`, and with `tool` a chevron half at the right end opens whatever
+/// goes with that source. Every source comes out the same shape, whatever
+/// it reads. `text` is `None` while the answer is on its way (a ghost
+/// stands in) and is cut to the pill, so no price widens the sheet.
+/// Returns the link half and the chevron half.
+fn price_pill(
+    ui: &mut egui::Ui,
+    mark: fn(&egui::Painter, egui::Pos2, f32, egui::Color32),
+    text: Option<&str>,
+    ink: egui::Color32,
+    linked: bool,
+    tool: bool,
+) -> (egui::Response, Option<egui::Response>) {
+    use crate::ui::tokens::{color, font, space};
+    const H: f32 = 22.0;
+    const TOOL_W: f32 = 28.0;
+    const MARK_R: f32 = 6.5;
+    // The seam between the halves is the gap itself.
+    const SEAM: f32 = 1.0;
+    let fill = |hot: bool| if hot { color::surface_hover() } else { color::surface_hi() };
+    let ends = |left: bool, right: bool| {
+        let r = |on: bool| if on { H / 2.0 } else { 0.0 };
+        egui::Rounding { nw: r(left), sw: r(left), ne: r(right), se: r(right) }
+    };
+    // At the pill's own height: `ui.horizontal` pads a row to interact_size
+    // and would space the pills apart.
+    let row = egui::vec2(ui.available_width(), H);
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = SEAM;
+        let link_w = ui.available_width() - if tool { TOOL_W + SEAM } else { 0.0 };
+        let sense = if linked { egui::Sense::click() } else { egui::Sense::hover() };
+        let (rect, mut link) = ui.allocate_exact_size(egui::vec2(link_w, H), sense);
+        if linked {
+            link = link.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        ui.painter().rect_filled(rect, ends(true, !tool), fill(linked && link.hovered()));
+        let mark_c = egui::pos2(rect.left() + space::S3 + MARK_R, rect.center().y);
+        mark(ui.painter(), mark_c, MARK_R, color::LABEL_2);
+        let text_x = mark_c.x + MARK_R + space::S3;
+        match text {
+            Some(text) => {
+                let room = rect.right() - space::S3 - text_x;
+                let galley = crate::ui::text::truncated(ui, text, font::body(), ink, room, true);
+                let at = egui::pos2(text_x, rect.center().y - galley.size().y / 2.0);
+                ui.painter().galley(at, galley, ink);
+            }
+            None => crate::ui::ghost_bar(ui, egui::pos2(text_x, rect.center().y), 72.0),
+        }
+        let tool = tool.then(|| {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(TOOL_W, H), egui::Sense::click());
+            ui.painter().rect_filled(rect, ends(false, true), fill(resp.hovered()));
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "▾",
+                font::footnote(),
+                color::LABEL_2,
+            );
+            resp
+        });
+        (link, tool)
+    })
+    .inner
+}
+
 /// How many Discogs users have and want the record, as an equals sign: a
 /// short gauge for each, have over want, the fill in collection green and
 /// wantlist amber, on a log scale that fills at 10,000 so a rare record and
@@ -3858,6 +3825,24 @@ fn extra_video_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A price longer than the column is cut to the pill: the pill, chevron
+    /// included, takes the column's width and not a point more.
+    #[test]
+    fn price_pill_keeps_to_its_column() {
+        let ctx = egui::Context::default();
+        let mut w = 0.0;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui(egui::vec2(200.0, 40.0), |ui| {
+                    let long = "Vinyl preorder €1,000.00 · 3 left · Digital, name your price";
+                    price_pill(ui, crate::ui::icon::bandcamp, Some(long), egui::Color32::WHITE, true, true);
+                    w = ui.min_rect().width();
+                });
+            });
+        });
+        assert!((w - 200.0).abs() < 0.5, "pill is {w} wide in a 200 pt column");
+    }
 
     fn offer(id: u64, seller: &str, price: f64, cond: Option<&str>, ship: Option<f64>) -> SellerOffer {
         SellerOffer {
