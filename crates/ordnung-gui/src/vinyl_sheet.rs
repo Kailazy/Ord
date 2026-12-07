@@ -2434,25 +2434,26 @@ impl App {
                     // At its controls' height: a row laid out shorter than
                     // its button would reach past the frame, which egui
                     // then grows to fit, a step every frame.
+                    // Only when there is something to show: a record you
+                    // own nothing of has no footer.
+                    if owned > 0 {
                     crate::ui::control_row(ui, |ui| ui.horizontal(|ui| {
                         let note = match owned {
-                            0 => "No tracks from this record are in your library".to_string(),
                             1 => "1 track from this record is in your library".to_string(),
                             n => format!("{n} tracks from this record are in your library"),
                         };
                         ui.label(egui::RichText::new(note).small().weak());
-                        if owned > 0 {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if crate::ui::button::button(ui, "Show in library")
-                                    .on_hover_note("Filter the library to this record")
-                                    .clicked()
-                                {
-                                    act = Some(Act::Goto);
-                                }
-                            });
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::ui::button::button(ui, "Show in library")
+                                .on_hover_note("Filter the library to this record")
+                                .clicked()
+                            {
+                                act = Some(Act::Goto);
+                            }
+                        });
                     }));
                     ui.separator();
+                    }
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt(release_id)
