@@ -183,6 +183,7 @@ min_grade = 5
 hide_owned = true
 hide_wanted = true
 hide_viewed = true
+bandcamp = 2
 
 [[vinyl_saved]]
 genres = ["Techno"]
@@ -197,6 +198,7 @@ price_max = ""
 hide_owned = false
 hide_wanted = true
 hide_viewed = false
+bandcamp = 0
 
 [[vinyl_saved]]
 genres = []
@@ -209,6 +211,7 @@ min_grade = 7
 hide_owned = true
 hide_wanted = false
 hide_viewed = true
+bandcamp = 0
 
 [[waveform_presets]]
 slot = 1

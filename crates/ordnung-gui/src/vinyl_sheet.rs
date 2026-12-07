@@ -281,6 +281,22 @@ impl BandcampAsk {
     }
 }
 
+/// Look a release up on Bandcamp and remember the answer for the Bandcamp
+/// filter. A failed lookup is an error and remembers nothing.
+fn bandcamp_lookup(
+    db: &Path,
+    release_id: u64,
+    ask: &BandcampAsk,
+    official: impl FnOnce() -> Vec<String>,
+) -> ordnung_core::Result<Option<bandcamp::Album>> {
+    let album = bandcamp::Client::new()
+        .find_album(&ask.artists, &ask.labels, &ask.title, &ask.tracks, official)?;
+    if let Ok(cat) = Catalog::open(db) {
+        cat.set_bandcamp_status(release_id, bandcamp::stock_status(album.as_ref()));
+    }
+    Ok(album)
+}
+
 /// The sheet's marketplace price lookup.
 pub(crate) enum PriceState {
     /// Not asked yet — a record already in a list may have a synced price to
@@ -1026,6 +1042,7 @@ impl App {
             s.bandcamp = None;
         }
         let token = self.discogs_token();
+        let db = self.db_path.clone();
         self.sheet_bandcamp_rx = Some(util::spawn_oneshot(&self.egui_ctx, move || {
             let official = || {
                 if token.trim().is_empty() {
@@ -1041,16 +1058,79 @@ impl App {
                 }
                 bandcamp::bandcamp_hosts(&urls)
             };
-            let album = bandcamp::Client::new()
-                .find_album(&ask.artists, &ask.labels, &ask.title, &ask.tracks, official)
-                .ok()
-                .flatten();
+            let album = bandcamp_lookup(&db, release_id, &ask, official).ok().flatten();
             (release_id, album)
         }));
     }
 
-    /// Adopt a finished Bandcamp lookup onto the sheet it was asked for.
+    /// Check `todo` (`(release_id, artist, title)`) on Bandcamp for the
+    /// Bandcamp filter, one record a second, unless a batch is already
+    /// running. Statuses land in `bandcamp_status` as they come.
+    pub(crate) fn check_bandcamp(&mut self, todo: Vec<(u64, String, String)>) {
+        if todo.is_empty() || self.bandcamp_check_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (db, ctx) = (self.db_path.clone(), self.egui_ctx.clone());
+        thread::spawn(move || {
+            for (id, artist, title) in todo {
+                let detail = Catalog::open(&db)
+                    .and_then(|c| c.cached_release(&id.to_string()))
+                    .ok()
+                    .flatten();
+                let ask = match &detail {
+                    Some(d) => BandcampAsk::from_detail(d, &artist),
+                    None => BandcampAsk {
+                        artists: vec![artist],
+                        labels: Vec::new(),
+                        title,
+                        tracks: Vec::new(),
+                        artist_id: None,
+                        label_id: None,
+                    },
+                };
+                // ponytail: no Discogs profile links here, so two pages
+                // claiming one record are settled by name alone; pass the
+                // sheet's `official` if the filter shows re-uploads.
+                match bandcamp_lookup(&db, id, &ask, Vec::new) {
+                    Ok(album) => {
+                        if tx.send((id, bandcamp::stock_status(album.as_ref()))).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                    Err(_) => {
+                        // Offline or refused: the next batch waits.
+                        thread::sleep(Duration::from_secs(30));
+                        break;
+                    }
+                }
+            }
+            // The frame that sees the batch end starts the next one.
+            drop(tx);
+            ctx.request_repaint();
+        });
+        self.bandcamp_check_rx = Some(rx);
+    }
+
+    /// Adopt a finished Bandcamp lookup onto the sheet it was asked for,
+    /// and the filter's checks into `bandcamp_status`.
     pub(crate) fn poll_sheet_bandcamp(&mut self) {
+        if let Some(rx) = &self.bandcamp_check_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok((id, status)) => {
+                        self.bandcamp_status.insert(id, status);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.bandcamp_check_rx = None;
+                        break;
+                    }
+                }
+            }
+        }
         let Some(rx) = &self.sheet_bandcamp_rx else {
             return;
         };
@@ -1058,6 +1138,11 @@ impl App {
             return;
         };
         self.sheet_bandcamp_rx = None;
+        // A found page updates the filter at once; a miss may be a failed
+        // lookup, so only the stored answer speaks for it.
+        if album.is_some() {
+            self.bandcamp_status.insert(release_id, bandcamp::stock_status(album.as_ref()));
+        }
         if let Some(sheet) = self.vinyl_sheet.as_mut() {
             if sheet.release_id == release_id {
                 sheet.bandcamp = album;

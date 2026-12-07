@@ -1213,6 +1213,7 @@ mod tests {
                 hide_owned: true,
                 hide_wanted: true,
                 hide_viewed: true,
+                bandcamp: 2,
             },
             vinyl_saved: vec![
                 VinylFilters {

@@ -1957,7 +1957,14 @@ impl Catalog {
             return Ok(hit);
         }
         let fresh = fetch()?;
-        if let Ok(json) = serde_json::to_string(&fresh) {
+        self.put_page(key, &fresh);
+        Ok(fresh)
+    }
+
+    /// Write one `discogs_page_cache` row, stamped now. Best effort: a
+    /// failed cache write never fails the lookup behind it.
+    fn put_page<T: serde::Serialize>(&self, key: &str, value: &T) {
+        if let Ok(json) = serde_json::to_string(value) {
             let _ = self.conn.execute(
                 "INSERT INTO discogs_page_cache (key, json, fetched_at)
                  VALUES (?1, ?2, unixepoch())
@@ -1965,7 +1972,31 @@ impl Catalog {
                 params![key, json],
             );
         }
-        Ok(fresh)
+    }
+
+    /// Remember what Bandcamp has of a release
+    /// ([`crate::bandcamp::stock_status`]), for the Bandcamp filter. Kept in
+    /// the page cache, so it ages out with the pages and is checked again.
+    pub fn set_bandcamp_status(&self, release_id: u64, status: u8) {
+        self.put_page(&format!("bandcamp/{release_id}"), &status);
+    }
+
+    /// Every release's Bandcamp status checked within
+    /// [`MASTER_VERSIONS_MAX_AGE_SECS`].
+    pub fn bandcamp_statuses(&self) -> Result<HashMap<u64, u8>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT substr(key, 10), json FROM discogs_page_cache
+             WHERE key LIKE 'bandcamp/%' AND fetched_at >= unixepoch() - ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![MASTER_VERSIONS_MAX_AGE_SECS], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, status)| Some((id.parse().ok()?, status.parse().ok()?)))
+            .collect())
     }
 
     /// One 500-row page of an artist's or label's run
@@ -7945,6 +7976,16 @@ mod tests {
             have: 0,
             want: 0,
         }
+    }
+
+    #[test]
+    fn bandcamp_status_round_trips_and_overwrites() {
+        let cat = Catalog::open(":memory:").unwrap();
+        cat.set_bandcamp_status(23748515, 1);
+        cat.set_bandcamp_status(7, 0);
+        cat.set_bandcamp_status(23748515, 2);
+        let got = cat.bandcamp_statuses().unwrap();
+        assert_eq!(got, HashMap::from([(23748515, 2), (7, 0)]));
     }
 
     #[test]

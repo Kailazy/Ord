@@ -1713,6 +1713,28 @@ impl App {
                 });
             });
         }
+        crate::ui::control_row(m.ui(), |ui| {
+            ui.horizontal(|ui| {
+                facet_label(ui, "Bandcamp");
+                let seg = crate::ui::button::Segment { icon: "", label: "", tip: "" };
+                let pick = crate::ui::button::segmented(
+                    ui,
+                    Some(usize::from(self.vinyl_flt.bandcamp)),
+                    &[
+                        crate::ui::button::Segment { label: "Any", tip: "Every record", ..seg },
+                        crate::ui::button::Segment { label: "Listed", tip: "Only records on Bandcamp", ..seg },
+                        crate::ui::button::Segment { label: "In stock", tip: "Only records with vinyl to buy on Bandcamp", ..seg },
+                    ],
+                );
+                if let Some(i) = pick {
+                    self.vinyl_flt.bandcamp = i as u8;
+                }
+                let (checked, asked) = self.bandcamp_coverage;
+                if self.vinyl_flt.bandcamp > 0 && checked < asked {
+                    crate::ui::info_note(ui, format!("Checked {checked} of {asked} records"));
+                }
+            });
+        });
         m.separator();
 
         // Genres and styles, split back out of the merged tag census: the
@@ -1923,6 +1945,26 @@ impl App {
         };
         let owned_recs: Vec<VinylRecord> = self.vinyl.iter().filter(keep).cloned().collect();
         let wanted_recs: Vec<VinylRecord> = self.wantlist.iter().filter(keep).cloned().collect();
+        let asked = (owned_recs.len(), wanted_recs.len());
+        let (owned_recs, owned_unchecked) =
+            flt.bandcamp_split(&self.bandcamp_status, owned_recs, |v| v.release_id);
+        let (wanted_recs, wanted_unchecked) =
+            flt.bandcamp_split(&self.bandcamp_status, wanted_recs, |v| v.release_id);
+        // Only the shelf on screen is checked; the sellers tab asks for its own.
+        if let VinylTab::Shelf(list) = self.vinyl_tab {
+            let (asked, unchecked) = match list {
+                VinylList::Collection => (asked.0, owned_unchecked),
+                VinylList::Wantlist => (asked.1, wanted_unchecked),
+            };
+            self.bandcamp_coverage = (asked - unchecked.len(), asked);
+            self.check_bandcamp(
+                unchecked
+                    .into_iter()
+                    .take(BANDCAMP_BATCH)
+                    .map(|v| (v.release_id, v.artist, v.title))
+                    .collect(),
+            );
+        }
 
         // Every genre tag occurring in the current scope (the active shelf, or
         // the current seller's crates) — the genre menu's option list. Each

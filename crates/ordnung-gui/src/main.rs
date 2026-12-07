@@ -455,9 +455,35 @@ pub(crate) struct VinylFilters {
     /// Sellers only: drop records already auditioned (the crates' viewed eye
     /// marker) — keep the dig to sleeves not yet listened to.
     hide_viewed: bool,
+    /// What Bandcamp must have of the record
+    /// ([`ordnung_core::bandcamp::stock_status`]): 0 anything, 1 a page,
+    /// 2 vinyl to buy.
+    bandcamp: u8,
 }
 
+/// How many unchecked records one `check_bandcamp` batch takes: small, so
+/// the checker follows the filters and the view as they change.
+const BANDCAMP_BATCH: usize = 20;
+
 impl VinylFilters {
+    /// Narrow `rows` by the Bandcamp facet. A record never checked can't be
+    /// vouched for, so it drops out too; those come back as the second
+    /// list, for [`App::check_bandcamp`].
+    fn bandcamp_split<T>(
+        &self,
+        status: &HashMap<u64, u8>,
+        rows: Vec<T>,
+        id: impl Fn(&T) -> u64,
+    ) -> (Vec<T>, Vec<T>) {
+        if self.bandcamp == 0 {
+            return (rows, Vec::new());
+        }
+        let (mut known, unchecked): (Vec<T>, Vec<T>) =
+            rows.into_iter().partition(|r| status.contains_key(&id(r)));
+        known.retain(|r| status[&id(r)] >= self.bandcamp);
+        (known, unchecked)
+    }
+
     fn year_bounds(&self) -> (Option<u16>, Option<u16>) {
         (
             self.year_from.trim().parse().ok(),
@@ -515,7 +541,8 @@ impl VinylFilters {
         let (from, to) = self.year_bounds();
         let mut n = self.genres.len()
             + usize::from(from.is_some() || to.is_some())
-            + usize::from(!self.formats.is_empty());
+            + usize::from(!self.formats.is_empty())
+            + usize::from(self.bandcamp > 0);
         if seller_mode {
             n += usize::from(self.price_cap().is_some())
                 + usize::from(self.min_grade.is_some())
@@ -571,6 +598,11 @@ impl VinylFilters {
             (None, Some(t)) => parts.push(format!("to {t}")),
             (None, None) => {}
         }
+        match self.bandcamp {
+            0 => {}
+            1 => parts.push("on Bandcamp".into()),
+            _ => parts.push("Bandcamp in stock".into()),
+        }
         let hidden: Vec<&str> = [
             (self.hide_owned, "owned"),
             (self.hide_wanted, "wanted"),
@@ -625,6 +657,21 @@ mod vinyl_filter_tests {
             formats: formats.iter().map(|s| s.to_string()).collect(),
             ..VinylFilters::default()
         }
+    }
+
+    /// The Bandcamp facet keeps what the status allows, hands back what was
+    /// never checked, and counts and reads like any other facet.
+    #[test]
+    fn bandcamp_facet_narrows_and_names_the_unchecked() {
+        let status = HashMap::from([(1, 0), (2, 1), (3, 2)]);
+        let mut f = VinylFilters::default();
+        assert_eq!(f.bandcamp_split(&status, vec![1, 2, 3, 4], |&i| i), (vec![1, 2, 3, 4], vec![]));
+        f.bandcamp = 1;
+        assert_eq!(f.bandcamp_split(&status, vec![1, 2, 3, 4], |&i| i), (vec![2, 3], vec![4]));
+        f.bandcamp = 2;
+        assert_eq!(f.bandcamp_split(&status, vec![1, 2, 3, 4], |&i| i), (vec![3], vec![4]));
+        assert_eq!(f.active(false), 1);
+        assert_eq!(f.label(), "Bandcamp in stock");
     }
 
     /// The label reads the facets in a digger's order and leaves unset
@@ -1934,6 +1981,16 @@ struct App {
     /// album: not on Bandcamp, or the lookup failed, which the sheet shows the
     /// same way (by saying nothing).
     sheet_bandcamp_rx: Option<Receiver<(u64, Option<ordnung_core::bandcamp::Album>)>>,
+    /// Each release's Bandcamp status as last checked, what the Bandcamp
+    /// filter reads (`Catalog::bandcamp_statuses`, kept current by the sheet
+    /// lookup and `check_bandcamp`).
+    bandcamp_status: HashMap<u64, u8>,
+    /// The running batch of `check_bandcamp`, one `(release_id, status)` per
+    /// record as it is checked.
+    bandcamp_check_rx: Option<Receiver<(u64, u8)>>,
+    /// Of the records the Bandcamp filter was asked about last frame, how
+    /// many are checked, and how many there are.
+    bandcamp_coverage: (usize, usize),
     /// The open browse page — one label's or one artist's discography as a
     /// paged list, with the user's shelves marked on every row. `None` when
     /// closed. See [`browse_page`].

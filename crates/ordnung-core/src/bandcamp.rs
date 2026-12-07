@@ -88,6 +88,16 @@ impl Album {
     }
 }
 
+/// A lookup's answer as the Bandcamp filter stores it: 0 not on Bandcamp,
+/// 1 a page, 2 a page with vinyl to buy now (in stock or on preorder).
+pub fn stock_status(album: Option<&Album>) -> u8 {
+    match album {
+        None => 0,
+        Some(a) if a.cheapest(Medium::Vinyl).is_some() => 2,
+        Some(_) => 1,
+    }
+}
+
 /// One album the site search returned.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {

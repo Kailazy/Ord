@@ -678,6 +678,20 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect();
+        let asked = filtered.len();
+        let (filtered, unchecked) =
+            flt.bandcamp_split(&self.bandcamp_status, filtered, |&i| self.seller_listings[i].release_id);
+        self.bandcamp_coverage = (asked - unchecked.len(), asked);
+        self.check_bandcamp(
+            unchecked
+                .iter()
+                .take(BANDCAMP_BATCH)
+                .map(|&i| {
+                    let l = &self.seller_listings[i];
+                    (l.release_id, l.artist.clone(), l.title.clone())
+                })
+                .collect(),
+        );
         // Where the ringed pick sits in the visible crates, if it does:
         // what the scroll-to aims at, and what the meta line explains when
         // the current search or filters hide it.
