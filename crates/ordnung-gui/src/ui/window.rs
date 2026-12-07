@@ -90,6 +90,7 @@ pub struct Window<'o> {
     spawn: Option<egui::Id>,
     beside: Option<egui::Rect>,
     nudge: f32,
+    offset: egui::Vec2,
 }
 
 impl<'o> Window<'o> {
@@ -111,6 +112,7 @@ impl<'o> Window<'o> {
             spawn: None,
             beside: None,
             nudge: 0.0,
+            offset: egui::Vec2::ZERO,
             mark: None,
         }
     }
@@ -273,6 +275,13 @@ impl<'o> Window<'o> {
         self
     }
 
+    /// Open this far off the centre: one of several that may be up at once,
+    /// so each leaves the one before it in reach.
+    pub fn offset(mut self, offset: egui::Vec2) -> Self {
+        self.offset = offset;
+        self
+    }
+
     /// A tighter or looser content inset than the standard window margin.
     pub fn inner_margin(mut self, margin: egui::Margin) -> Self {
         self.inner_margin = Some(margin);
@@ -415,7 +424,7 @@ impl<'o> Window<'o> {
             // place egui remembers for it), free to drag after.
             (Place::Center, None) if opening => w
                 .pivot(egui::Align2::CENTER_CENTER)
-                .current_pos(ctx.screen_rect().center()),
+                .current_pos(ctx.screen_rect().center() + self.offset),
             (Place::Center, None) => w
                 .pivot(egui::Align2::CENTER_CENTER)
                 .default_pos(ctx.screen_rect().center()),

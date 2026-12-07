@@ -37,6 +37,10 @@ use ordnung_core::discogs::{BrowsePage, BrowseRelease, BrowseThread};
 /// Window width — versions-panel wide: rows carry year, format and catalog
 /// number beside the credit, and wrapping those makes the run unreadable.
 const PANEL_W: f32 = 560.0;
+/// Window height, held from the click frame so nothing grows as the run lands.
+const PANEL_H: f32 = 560.0;
+/// How far each further run window opens from the one before.
+const CASCADE: f32 = 28.0;
 
 /// Side of a row's sleeve thumbnail.
 const THUMB: f32 = 48.0;
@@ -55,6 +59,14 @@ const RUN_CACHE_IDLE: Duration = Duration::from_secs(3);
 /// The open browse page: whose run (a label's or an artist's), which page of
 /// it, and the rows.
 pub(crate) struct BrowsePanel {
+    /// Names this run and the replies of its read.
+    pub key: u64,
+    /// Names its window: the key, unless an alias switch handed it another's.
+    win: u64,
+    /// How far off centre that window opens.
+    offset: f32,
+    /// What the find field holds.
+    find: String,
     /// Which association the page follows — the imprint's catalog or the
     /// artist's discography. Decides the endpoint, the title glyph and what a
     /// row's caption has room for.
@@ -68,9 +80,6 @@ pub(crate) struct BrowsePanel {
     pub name: String,
     /// 1-based page currently shown.
     pub page: u32,
-    /// Total pages, at least 1 once loaded: pages of [`RUN_PAGE`] rows of
-    /// the sorted whole.
-    pub pages: u32,
     /// Total releases across the run, as Discogs counts them (all formats).
     pub items: u32,
     /// The rows, vinyl-filtered and pressing-deduplicated: the whole sorted
@@ -102,6 +111,29 @@ pub(crate) struct BrowsePanel {
 }
 
 impl BrowsePanel {
+    fn new(thread: BrowseThread, id: u64, name: String) -> Self {
+        Self {
+            key: 0,
+            win: 0,
+            offset: 0.0,
+            find: String::new(),
+            thread,
+            id,
+            name,
+            page: 1,
+            items: 0,
+            releases: Vec::new(),
+            loading: false,
+            error: None,
+            cache: HashMap::new(),
+            kin: None,
+            run_pages: 0,
+            family: Vec::new(),
+            about: None,
+            in_sheet: false,
+        }
+    }
+
     /// Pages of the run are still on their way.
     fn reading(&self) -> bool {
         self.cache.len() < self.run_pages.min(RUN_MAX_PAGES) as usize
@@ -128,6 +160,8 @@ impl BrowsePanel {
 
 /// One finished browse-page fetch, handed back to the UI thread.
 pub(crate) struct BrowseFetched {
+    /// The panel the read was started for.
+    pub key: u64,
     /// Whose run the fetch was for — a result for a panel since re-pointed at
     /// another label or artist is dropped.
     pub thread: BrowseThread,
@@ -149,6 +183,8 @@ pub(crate) struct BrowseFetched {
 /// The open run, snapshotted for one pass of drawing (see
 /// [`App::browse_snapshot`]).
 pub(crate) struct BrowseSnap {
+    pub key: u64,
+    find: String,
     pub thread: BrowseThread,
     pub name: String,
     page: u32,
@@ -156,9 +192,6 @@ pub(crate) struct BrowseSnap {
     loading: bool,
     error: Option<String>,
     rows: Vec<BrowseRow>,
-    /// Index in the panel's releases of the first row shown, so a row's act
-    /// names the release it was drawn from.
-    offset: usize,
     /// More of the run is still being read.
     reading: bool,
     /// Releases read and the run's total, when Discogs holds more than
@@ -180,6 +213,8 @@ pub(crate) struct BrowseOut {
 }
 
 struct BrowseRow {
+    /// Index in the panel's releases, which a row's act names.
+    index: usize,
     cover: Option<Tex>,
     /// Where the sleeve comes from, for rows that scroll into view
     /// before theirs has been asked for.
@@ -217,6 +252,8 @@ enum Act {
     Name(usize),
     /// Open another label's run: the parent or a sublabel.
     Label(discogs::NamedRef),
+    /// Narrow the run to the rows matching this.
+    Find(String),
 }
 
 /// Keep the rows a record digger wants: pressings (or format-unknown master
@@ -334,6 +371,15 @@ fn sort_run(rows: &mut [BrowseRelease], by_alias: bool, own: &str, kin: &[String
     }
 }
 
+/// Whether a row has every word of `find` somewhere in what it says.
+fn found(r: &BrowseRelease, find: &str) -> bool {
+    let year = r.year.unwrap_or(0).to_string();
+    let hay = [&r.artist, &r.title, &r.label, &r.catno, &r.format, &year]
+        .map(|s| s.to_lowercase())
+        .join(" ");
+    find.to_lowercase().split_whitespace().all(|w| hay.contains(w))
+}
+
 /// The mark a run carries wherever it is named: a head for an artist's, a
 /// house for a label's.
 pub(crate) fn thread_icon(thread: BrowseThread) -> &'static str {
@@ -347,6 +393,7 @@ pub(crate) fn thread_icon(thread: BrowseThread) -> &'static str {
 /// Read a label's detail, background-paced so a click goes first, and hand
 /// it to the open run.
 fn send_label_about(
+    key: u64,
     cat: &Catalog,
     client: &discogs::Client,
     id: u64,
@@ -358,6 +405,7 @@ fn send_label_about(
         return;
     };
     let _ = tx.send(BrowseFetched {
+        key,
         thread: BrowseThread::Label,
         id,
         name: None,
@@ -379,6 +427,7 @@ fn send_label_about(
 /// ([`run_page`]), so a run read before, here or by [`spawn_run_cache`],
 /// costs no request.
 fn read_run(
+    key: u64,
     db: &Path,
     client: discogs::Client,
     thread: BrowseThread,
@@ -391,7 +440,7 @@ fn read_run(
                  result: std::result::Result<BrowsePage, String>,
                  name: Option<String>,
                  kin: Option<discogs::ArtistDetail>| {
-        let _ = tx.send(BrowseFetched { thread, id, name, page, result, kin, about: None });
+        let _ = tx.send(BrowseFetched { key, thread, id, name, page, result, kin, about: None });
         ctx.request_repaint();
     };
     let cat = match Catalog::open(db) {
@@ -410,7 +459,7 @@ fn read_run(
                 reply(0, Ok(BrowsePage::default()), None, Some(kin));
             }
         }
-        BrowseThread::Label => send_label_about(&cat, &client, id, tx, ctx),
+        BrowseThread::Label => send_label_about(key, &cat, &client, id, tx, ctx),
     }
     let client = client.background();
     for page in 2..=pages.min(RUN_MAX_PAGES) {
@@ -476,16 +525,12 @@ pub(crate) fn spawn_run_cache(db: PathBuf) {
 /// What the label page says about the label, read like a header under the
 /// title: one quiet line of family (the parent, the sublabels: one named,
 /// more behind a count that opens a list), then the profile clamped to
-/// two lines (one in the record sheet's pane, `fill`), a click reading it
-/// all. Each named label opens its run. Returns how much taller the open
-/// profile stands than the cut one, for the window's list to give back so
-/// the window keeps its height.
-fn label_about_ui(ui: &mut egui::Ui, about: &discogs::LabelDetail, out: &mut BrowseOut, fill: bool) -> f32 {
+/// two lines, a click reading it all. Each named label opens its run.
+fn label_about_ui(ui: &mut egui::Ui, about: &discogs::LabelDetail, out: &mut BrowseOut) {
     use crate::ui::tokens::{color, font, space};
     if about.profile.is_empty() && about.parent.is_none() && about.sublabels.is_empty() {
-        return 0.0;
+        return;
     }
-    let mut grow = 0.0;
     let name = |r: &discogs::NamedRef| crate::dig::strip_disambiguator(&r.name).to_string();
     if about.parent.is_some() || !about.sublabels.is_empty() {
         ui.add_space(space::S2);
@@ -543,19 +588,18 @@ fn label_about_ui(ui: &mut egui::Ui, about: &discogs::LabelDetail, out: &mut Bro
         // than stop at the first paragraph's full stop.
         let mut cut = egui::text::LayoutJob::single_section(about.profile.split_whitespace().collect::<Vec<_>>().join(" "), ink);
         cut.wrap.max_width = job.wrap.max_width;
-        cut.wrap.max_rows = if fill { 1 } else { 2 };
+        cut.wrap.max_rows = 2;
         cut.wrap.overflow_character = Some('…');
         let cut = ui.fonts(|f| f.layout_job(cut));
         // Open, the whole profile scrolls under a cap so the run keeps its
         // room; shut, it is cut short and a click opens it.
         let (resp, more) = if open {
-            let cap = if fill { ui.available_height() * 0.4 } else { 120.0 };
+            let cap = ui.available_height() * 0.4;
             let r = egui::ScrollArea::vertical()
                 .id_salt(id)
                 .max_height(cap)
                 .min_scrolled_height(0.0)
                 .show(ui, |ui| ui.add(egui::Label::new(job).sense(egui::Sense::click())));
-            grow = (r.inner_rect.height() - cut.size().y).max(0.0);
             (r.inner, true)
         } else {
             let elided = cut.elided;
@@ -572,12 +616,11 @@ fn label_about_ui(ui: &mut egui::Ui, about: &discogs::LabelDetail, out: &mut Bro
     }
     ui.add_space(space::S3);
     ui.separator();
-    grow
 }
 
-/// The artist or label window's id: one for every run.
-fn browse_window() -> egui::Id {
-    egui::Id::new("browse-page")
+/// An artist or label window's id.
+fn browse_window(win: u64) -> egui::Id {
+    egui::Id::new(("browse-page", win))
 }
 
 /// How far a run window moves sideways (left, never past the screen's
@@ -588,52 +631,170 @@ fn room_for_sheet(screen: egui::Rect, run: egui::Rect, sheet_w: f32) -> f32 {
     short.max(screen.left() + gap - run.left()).min(0.0)
 }
 
+/// How long a window takes to spring into its new place.
+const SPRING_SECS: f32 = 0.5;
+
+/// Progress of that spring `t` seconds in: quick off the mark, a small
+/// overshoot, then settled.
+fn spring(t: f32) -> f32 {
+    if t >= SPRING_SECS {
+        return 1.0;
+    }
+    1.0 - (-12.0 * t).exp() * (14.0 * t).cos()
+}
+
+/// A window on its way `dx` sideways, handed out a frame's step at a time
+/// (see `Window::nudge`).
+#[derive(Default)]
+pub(crate) struct Slide {
+    dx: f32,
+    since: Option<f64>,
+    done: f32,
+}
+
+impl Slide {
+    fn by(dx: f32) -> Self {
+        Self { dx, ..Self::default() }
+    }
+
+    /// How far it still has to go.
+    pub(crate) fn remaining(&self) -> f32 {
+        self.dx - self.done
+    }
+
+    pub(crate) fn step(&mut self, ctx: &egui::Context) -> f32 {
+        if self.dx == 0.0 {
+            return 0.0;
+        }
+        ctx.request_repaint();
+        let now = ctx.input(|i| i.time);
+        // The first pass only starts the clock: a window opening on it takes
+        // its opening place and would swallow the step.
+        let Some(since) = self.since else {
+            self.since = Some(now);
+            return 0.0;
+        };
+        let t = (now - since) as f32;
+        let at = self.dx * spring(t);
+        let step = at - self.done;
+        self.done = at;
+        if t >= SPRING_SECS {
+            *self = Self::default();
+        }
+        step
+    }
+}
+
 impl App {
-    /// Where the run stands while it is a window of its own, not a pane
-    /// of the record sheet: what a sheet opening now must not cover.
+    /// The open run with this key: the latest one, or another window's.
+    fn run(&self, key: u64) -> Option<&BrowsePanel> {
+        self.browse_panel.iter().chain(&self.browse_open).find(|p| p.key == key)
+    }
+
+    fn run_mut(&mut self, key: u64) -> Option<&mut BrowsePanel> {
+        self.browse_panel.iter_mut().chain(&mut self.browse_open).find(|p| p.key == key)
+    }
+
+    fn run_keys(&self) -> Vec<u64> {
+        self.browse_open.iter().chain(&self.browse_panel).map(|p| p.key).collect()
+    }
+
+    fn take_run(&mut self, key: u64) -> Option<BrowsePanel> {
+        if self.browse_panel.as_ref().is_some_and(|p| p.key == key) {
+            return self.browse_panel.take();
+        }
+        let at = self.browse_open.iter().position(|p| p.key == key)?;
+        Some(self.browse_open.remove(at))
+    }
+
+    /// Where the run last used stands while it is a window of its own, not a
+    /// pane of the record sheet: what a sheet opening now must not cover.
     pub(crate) fn run_window_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
-        self.browse_panel.as_ref().filter(|p| !p.in_sheet)?;
-        egui::AreaState::load(ctx, browse_window()).map(|s| s.rect())
+        let p = self.run(self.browse_front).filter(|p| !p.in_sheet)?;
+        egui::AreaState::load(ctx, browse_window(p.win)).map(|s| s.rect())
     }
 
-    /// A record sheet `sheet_w` wide is about to open beside the run
-    /// window (see `draw_vinyl_sheet`): the run moves over if it must.
-    pub(crate) fn make_room_for_sheet(&mut self, ctx: &egui::Context, sheet_w: f32) {
-        if let Some(run) = self.run_window_rect(ctx) {
-            self.run_nudge = room_for_sheet(ctx.screen_rect(), run, sheet_w);
+    /// A record is about to show in the sheet: the run window last used
+    /// springs aside so the two stand next to each other. A sheet already up
+    /// and clear of it takes the new record where it stands.
+    pub(crate) fn make_room_for_sheet(&mut self, ctx: &egui::Context, sheet: egui::Id, default_w: f32) {
+        let Some((win, offset)) = self.run(self.browse_front).filter(|p| !p.in_sheet).map(|p| (p.win, p.offset)) else {
+            return;
+        };
+        let shown = |id| ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Middle, id)));
+        let rect = |id| egui::AreaState::load(ctx, id).map(|s| s.rect());
+        let screen = ctx.screen_rect();
+        let margin = ctx.style().spacing.window_margin.sum();
+        // A run only now leaving the sheet has no window yet: it opens here.
+        let run = rect(browse_window(win)).filter(|_| shown(browse_window(win))).unwrap_or_else(|| {
+            egui::Rect::from_center_size(screen.center() + egui::vec2(offset, offset), egui::vec2(PANEL_W, PANEL_H) + margin)
+        });
+        let up = self.vinyl_sheet.as_ref().is_some_and(|s| !s.hidden) && shown(sheet);
+        let at = rect(sheet).filter(|_| up);
+        if at.is_some_and(|s| shown(browse_window(win)) && !s.x_range().intersects(run.x_range())) {
+            return;
+        }
+        let dx = room_for_sheet(screen, run, at.map_or(default_w + margin.x, |s| s.width()));
+        self.run_slide = Slide::by(dx);
+        if let Some(s) = at {
+            self.sheet_slide = Slide::by(run.right() + dx + crate::ui::window::BESIDE_GAP - s.left());
         }
     }
 
-    /// Swap in the run asked for when it was open earlier this session: a
-    /// run another one replaces is parked, not dropped, so artist → label
-    /// → artist costs no second fetch. `id` 0 matches a label by name, as
-    /// a label page is opened before its id is known.
+    /// Set a run aside for a reopen. A half-read one is dropped: its pages
+    /// would land on nobody, and a fresh read is one request a page.
+    fn park_run(&mut self, p: BrowsePanel) {
+        if p.loading || p.reading() {
+            return;
+        }
+        self.browse_kept.retain(|k| (k.thread, k.id) != (p.thread, p.id));
+        self.browse_kept.push(p);
+        if self.browse_kept.len() > 8 {
+            self.browse_kept.remove(0);
+        }
+    }
+
+    /// Make `panel` the latest run, under a key of its own, its window on
+    /// top and a step off the others.
+    fn adopt_panel(&mut self, mut panel: BrowsePanel) -> u64 {
+        self.browse_serial += 1;
+        let key = self.browse_serial;
+        (panel.key, panel.win, panel.in_sheet) = (key, key, false);
+        panel.offset = (self.browse_open.len() % 8) as f32 * CASCADE;
+        self.browse_front = key;
+        crate::ui::window::raise(&self.egui_ctx, browse_window(key));
+        self.browse_panel = Some(panel);
+        key
+    }
+
+    /// Bring up the run asked for when it is open or was earlier this
+    /// session. The latest run keeps its window; one the record sheet holds
+    /// as its pane is set aside. `id` 0 matches a label by name, as a label
+    /// page is opened before its id is known.
     fn browse_restore(&mut self, thread: BrowseThread, id: u64, name: &str) -> bool {
-        // Every open comes through here: on top of whatever asked.
-        crate::ui::window::raise(&self.egui_ctx, browse_window());
-        // A half-read run is dropped too: its pages would land on nobody,
-        // and a fresh read is one request a page.
-        if let Some(p) = self.browse_panel.take().filter(|p| !p.loading && !p.reading()) {
-            self.browse_kept.retain(|k| (k.thread, k.id) != (p.thread, p.id));
-            self.browse_kept.push(p);
-            if self.browse_kept.len() > 8 {
-                self.browse_kept.remove(0);
+        if let Some(p) = self.browse_panel.take() {
+            if p.in_sheet {
+                self.park_run(p);
+            } else {
+                self.browse_open.push(p);
             }
         }
-        let hit = self
-            .browse_kept
-            .iter()
-            .position(|k| k.thread == thread && if id == 0 { k.name == name } else { k.id == id });
-        match hit {
-            Some(i) => {
-                self.browse_panel = Some(self.browse_kept.remove(i));
-                // The order or format setting may have changed while it
-                // was parked.
-                self.adopt_run();
-                true
-            }
-            None => false,
+        let same = |k: &BrowsePanel| k.thread == thread && if id == 0 { k.name == name } else { k.id == id };
+        if let Some(i) = self.browse_open.iter().position(same) {
+            let p = self.browse_open.remove(i);
+            self.browse_front = p.key;
+            crate::ui::window::raise(&self.egui_ctx, browse_window(p.win));
+            self.browse_panel = Some(p);
+            return true;
         }
+        let Some(i) = self.browse_kept.iter().position(same) else {
+            return false;
+        };
+        let p = self.browse_kept.remove(i);
+        let key = self.adopt_panel(p);
+        // The order or format setting may have changed while it was parked.
+        self.adopt_run(key);
+        true
     }
 
     /// Open the label page for the label of `release_id`. The label id rides
@@ -646,23 +807,9 @@ impl App {
         if self.browse_restore(BrowseThread::Label, 0, &name) {
             return;
         }
-        self.browse_panel = Some(BrowsePanel {
-            thread: BrowseThread::Label,
-            id: 0,
-            name: name.clone(),
-            page: 1,
-            pages: 1,
-            items: 0,
-            releases: Vec::new(),
-            loading: true,
-            error: None,
-            cache: HashMap::new(),
-            kin: None,
-            run_pages: 0,
-            family: Vec::new(),
-            about: None,
-            in_sheet: false,
-        });
+        let mut panel = BrowsePanel::new(BrowseThread::Label, 0, name);
+        panel.loading = true;
+        let key = self.adopt_panel(panel);
         let token = self.discogs_token();
         let db = self.db_path.clone();
         let tx = self.browse_tx.clone();
@@ -683,6 +830,7 @@ impl App {
             };
             let Some(label_id) = label_id else {
                 let _ = tx.send(BrowseFetched {
+                    key,
                     thread: BrowseThread::Label,
                     id: 0,
                     name: label_name,
@@ -694,67 +842,33 @@ impl App {
                 ctx.request_repaint();
                 return;
             };
-            read_run(&db, client, BrowseThread::Label, label_id, label_name, &tx, &ctx);
+            read_run(key, &db, client, BrowseThread::Label, label_id, label_name, &tx, &ctx);
         });
     }
 
     /// Open the browse page on an artist's or label's run. The id is known up
     /// front (it comes from a credit or a Discogs name search hit), so this
-    /// spends its one paced call straight on the first page of the run.
+    /// spends its one paced call straight on the first page of the run, which
+    /// is then read whole (see [`read_run`]).
     pub(crate) fn open_run_page(&mut self, thread: BrowseThread, id: u64, name: String) {
         if self.browse_restore(thread, id, &name) {
             return;
         }
-        self.browse_panel = Some(BrowsePanel {
-            thread,
-            id,
-            name,
-            page: 1,
-            pages: 1,
-            items: 0,
-            releases: Vec::new(),
-            loading: false,
-            error: None,
-            cache: HashMap::new(),
-            kin: None,
-            run_pages: 0,
-            family: Vec::new(),
-            about: None,
-            in_sheet: false,
-        });
-        self.fetch_browse_page(1);
-    }
-
-    /// Show a page of the open run: the first read of a run reads it whole
-    /// (see [`read_run`]); a page turn is a slice of what was read.
-    fn fetch_browse_page(&mut self, page: u32) {
-        let Some(panel) = self.browse_panel.as_mut() else {
-            return;
-        };
-        if panel.id == 0 || panel.loading {
-            return;
-        }
-        if panel.cache.is_empty() {
-            panel.loading = true;
-            panel.error = None;
-            let (thread, id) = (panel.thread, panel.id);
-            let token = self.discogs_token();
-            let tx = self.browse_tx.clone();
-            let ctx = self.egui_ctx.clone();
-            let db = self.db_path.clone();
-            thread::spawn(move || read_run(&db, discogs::Client::new(token), thread, id, None, &tx, &ctx));
-        } else {
-            panel.page = page;
-            self.adopt_run();
-        }
+        let mut panel = BrowsePanel::new(thread, id, name);
+        panel.loading = true;
+        let key = self.adopt_panel(panel);
+        let token = self.discogs_token();
+        let tx = self.browse_tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let db = self.db_path.clone();
+        thread::spawn(move || read_run(key, &db, discogs::Client::new(token), thread, id, None, &tx, &ctx));
     }
 
     /// Rebuild the run's rows from every page read so far: one list, one
     /// row per record across pages, in the order the setting asks for (by
-    /// date for a label, which has no other names), shown [`RUN_PAGE`] rows
-    /// at a time.
-    fn adopt_run(&mut self) {
-        let Some(panel) = self.browse_panel.as_ref() else {
+    /// date for a label, which has no other names).
+    fn adopt_run(&mut self, key: u64) {
+        let Some(panel) = self.run(key) else {
             return;
         };
         let mut pages: Vec<(&u32, &BrowsePage)> = panel.cache.iter().collect();
@@ -768,19 +882,17 @@ impl App {
         let (own, kin) = panel.names();
         let by_alias = panel.thread == BrowseThread::Artist && self.config.artist_run_by_alias;
         sort_run(&mut rows, by_alias, &own, &kin);
-        let Some(panel) = self.browse_panel.as_mut() else {
-            return;
-        };
-        panel.pages = (rows.len().max(1) as u32).div_ceil(RUN_PAGE as u32);
-        panel.page = panel.page.clamp(1, panel.pages);
-        panel.releases = rows;
+        if let Some(panel) = self.run_mut(key) {
+            panel.releases = rows;
+        }
     }
 
     /// One reply of a run's read (see [`read_run`]): the label's detail, an
     /// artist's kin, or a page of the run parked in the cache and the rows
     /// rebuilt from every page read so far.
     fn adopt_run_reply(&mut self, msg: BrowseFetched) {
-        let Some(panel) = self.browse_panel.as_mut() else {
+        let key = msg.key;
+        let Some(panel) = self.run_mut(key) else {
             return;
         };
         // A label page opened from a record learns its id and name from
@@ -804,7 +916,7 @@ impl App {
                     .collect();
             }
             panel.kin = Some(kin);
-            self.adopt_run();
+            self.adopt_run(key);
             return;
         }
         match msg.result {
@@ -815,7 +927,7 @@ impl App {
                     panel.loading = false;
                 }
                 panel.cache.insert(msg.page, page);
-                self.adopt_run();
+                self.adopt_run(key);
             }
             // The first page failing is the run failing; a later one leaves
             // the rows read so far, and says so.
@@ -827,24 +939,23 @@ impl App {
         }
     }
 
-    /// Rebuild the open run's rows from the panel's cache — for when the
-    /// "Release formats" setting changes under an open run, so the rows
-    /// follow the setting without a refetch.
+    /// Rebuild every open run's rows from its cache — for when the "Release
+    /// formats" setting changes under an open run, so the rows follow the
+    /// setting without a refetch.
     pub(crate) fn refilter_browse_page(&mut self) {
-        self.adopt_run();
+        for key in self.run_keys() {
+            self.adopt_run(key);
+        }
     }
 
-    /// Adopt finished browse-page fetches onto the open panel.
+    /// Adopt finished browse-page fetches onto the panel that asked.
     pub(crate) fn poll_browse_page(&mut self) {
         while let Ok(msg) = self.browse_rx.try_recv() {
-            let Some(panel) = self.browse_panel.as_ref() else {
+            let Some(panel) = self.run(msg.key) else {
                 continue;
             };
             // A label page opened by name has no id until its first page
-            // lands, and only a run's first page may bring it one: a later
-            // page of a run read before (another label's) would otherwise
-            // take the panel over. Everything else must match the run on
-            // screen.
+            // lands.
             let first_of_run = panel.id == 0 && msg.page == 1;
             if msg.thread != panel.thread || !(msg.id == panel.id || first_of_run) {
                 continue;
@@ -853,7 +964,7 @@ impl App {
         }
     }
 
-    /// Draw the open browse page, if any.
+    /// Draw every run that is a window of its own.
     pub(crate) fn draw_browse_page(&mut self, ctx: &egui::Context) {
         // A run the record sheet shows as its pane (see `draw_vinyl_sheet`)
         // is the sheet's until the sheet goes, never also a window. A run
@@ -861,28 +972,39 @@ impl App {
         let sheet_pane = self.vinyl_sheet.as_ref().filter(|s| !s.hidden).map(|s| s.pane);
         if let Some(p) = self.browse_panel.as_mut() {
             p.in_sheet = sheet_pane.is_some_and(|pane| p.in_sheet || pane == crate::vinyl_sheet::SheetPane::Run);
-            if p.in_sheet {
-                return;
+        }
+        for key in self.run_keys() {
+            if self.run(key).is_some_and(|p| !p.in_sheet) {
+                self.draw_run_window(key, ctx);
             }
         }
-        let Some(snap) = self.browse_snapshot() else {
+    }
+
+    fn draw_run_window(&mut self, key: u64, ctx: &egui::Context) {
+        let Some(snap) = self.browse_snapshot(key) else {
             return;
         };
+        let Some((win, offset, playable)) = self.run(key).map(|p| (p.win, p.offset, !p.releases.is_empty())) else {
+            return;
+        };
+        let front = self.browse_front == key;
         let mut out = BrowseOut::default();
         let mut open = true;
         let mut shuffle = false;
         let title = crate::ui::icon_text(thread_icon(snap.thread), &snap.name, crate::ui::tokens::font::title());
         crate::ui::window::Window::new(title)
-            .id(browse_window())
+            .id(browse_window(win))
             .open(&mut open)
             .resizable_height()
             .default_width(PANEL_W)
-            .nudge(std::mem::take(&mut self.run_nudge))
+            .default_height(PANEL_H)
+            .offset(egui::vec2(offset, offset))
+            .nudge(if front { self.run_slide.step(ctx) } else { 0.0 })
             .mark(crate::ui::window::Mark {
                 glyph: crate::ui::phosphor_icons::named(crate::ui::phosphor_icons::app::SHUFFLE),
                 tip: "Play a random song",
-                enabled: self.browse_panel.as_ref().is_some_and(|p| !p.releases.is_empty()),
-                busy: self.vinyl_sheet.as_ref().is_some_and(|s| s.shuffle > 0),
+                enabled: playable,
+                busy: front && self.vinyl_sheet.as_ref().is_some_and(|s| s.shuffle > 0),
                 clicked: &mut shuffle,
             })
             .show(ctx, |ui| {
@@ -909,16 +1031,17 @@ impl App {
                     ui.add_space(crate::ui::tokens::space::S2);
                     ui.separator();
                 }
-                Self::browse_rows_ui(ui, &snap, &mut out, false);
+                Self::browse_rows_ui(ui, &snap, &mut out);
             });
         if !open {
-            self.browse_panel = None;
+            self.take_run(key);
             return;
         }
         if shuffle {
+            self.browse_front = key;
             self.shuffle_run(5, ctx);
         }
-        self.browse_apply(ctx, snap.thread, out);
+        self.browse_apply(ctx, key, out);
     }
 
     /// A row of the run opened as the record sheet.
@@ -938,14 +1061,15 @@ impl App {
     /// when one turns out to have nothing to play.
     pub(crate) fn shuffle_run(&mut self, tries: u8, ctx: &egui::Context) {
         let Some(r) = self
-            .browse_panel
-            .as_ref()
+            .run(self.browse_front)
             .filter(|p| !p.releases.is_empty())
             .map(|p| p.releases[crate::player::random_index(p.releases.len())].clone())
         else {
             return;
         };
         self.open_run_row(&r, ctx);
+        // Played unseen, so nothing moves aside for it.
+        self.run_slide = Slide::default();
         if let Some(sheet) = self.vinyl_sheet.as_mut().filter(|s| s.release_id == r.release_id) {
             sheet.pending_play = true;
             sheet.hidden = true;
@@ -955,27 +1079,23 @@ impl App {
 
     /// The open run as the rows draw it: whose, which page, and each row
     /// with its shelf marks and whatever sleeve is decoded already.
-    pub(crate) fn browse_snapshot(&self) -> Option<BrowseSnap> {
-        let panel = self.browse_panel.as_ref()?;
-        let (name, page, pages, loading, error) = (
-            panel.name.clone(),
-            panel.page,
-            panel.pages,
-            panel.loading,
-            panel.error.clone(),
-        );
+    pub(crate) fn browse_snapshot(&self, key: u64) -> Option<BrowseSnap> {
+        let panel = self.run(key)?;
+        let (name, loading, error) = (panel.name.clone(), panel.loading, panel.error.clone());
         let thread = panel.thread;
         let (own, kin) = panel.names();
-        // The run is one sorted list shown a page at a time.
-        let offset = (panel.page.max(1) as usize - 1) * RUN_PAGE;
-        let end = (offset + RUN_PAGE).min(panel.releases.len());
-        let shown = &panel.releases[offset.min(end)..end];
+        // The run is one sorted list, narrowed by the find field, shown a
+        // page at a time.
+        let hits: Vec<(usize, &BrowseRelease)> =
+            panel.releases.iter().enumerate().filter(|(_, r)| found(r, &panel.find)).collect();
+        let pages = (hits.len().max(1) as u32).div_ceil(RUN_PAGE as u32);
+        let page = panel.page.clamp(1, pages);
+        let shown = hits.into_iter().skip((page as usize - 1) * RUN_PAGE).take(RUN_PAGE);
         // Snapshot the rows, then fill sleeves through the shared URL cache
         // (`dig_cover` needs `&mut self`, so two passes like the versions
         // panel).
-        let specs: Vec<(String, u64, String, String, String, bool, Option<String>)> = shown
-            .iter()
-            .map(|r| {
+        let specs: Vec<(usize, String, u64, String, String, String, bool, Option<String>)> = shown
+            .map(|(index, r)| {
                 let (artist, title) = crate::dig::row_artist_title(r);
                 // A label panel has no kin, so only an artist's rows can
                 // come out an alias.
@@ -999,6 +1119,7 @@ impl App {
                     (!imprint.is_empty()).then_some(imprint.as_str()),
                 ]);
                 (
+                    index,
                     r.thumb_url.clone(),
                     r.release_id,
                     crate::dig::strip_disambiguator(&artist).to_string(),
@@ -1011,7 +1132,7 @@ impl App {
             .collect();
         let shown_release = self.vinyl_sheet.as_ref().map(|s| s.release_id);
         let mut rows: Vec<BrowseRow> = Vec::with_capacity(specs.len());
-        for (thumb, release_id, artist, title, sub, remix, alias) in specs {
+        for (index, thumb, release_id, artist, title, sub, remix, alias) in specs {
             // By record, not pressing: the run may list another pressing of a
             // record you own.
             let owned = self.owns_record(release_id, &artist, &title);
@@ -1026,6 +1147,7 @@ impl App {
                 _ => None,
             });
             rows.push(BrowseRow {
+                index,
                 cover,
                 thumb,
                 artist,
@@ -1041,6 +1163,8 @@ impl App {
         }
 
         Some(BrowseSnap {
+            key,
+            find: panel.find.clone(),
             thread,
             name,
             page,
@@ -1048,7 +1172,6 @@ impl App {
             loading,
             error,
             rows,
-            offset,
             reading: panel.reading(),
             cut: (panel.run_pages > RUN_MAX_PAGES)
                 .then(|| (panel.cache.values().map(|p| p.releases.len()).sum(), panel.items)),
@@ -1063,63 +1186,49 @@ impl App {
         })
     }
 
-    /// The run's rows and pager, drawn in whatever frame holds them: the
-    /// browse window, or the record sheet's run pane.
-    /// `fill`: the list takes the height it is given, the pager on its
-    /// bottom edge (the record sheet's pane, in a held frame); else the list
-    /// is as tall as its rows, to a cap, and the pager follows it.
-    pub(crate) fn browse_rows_ui(ui: &mut egui::Ui, snap: &BrowseSnap, out: &mut BrowseOut, fill: bool) {
+    /// The run's find field, rows and pager, drawn in whatever frame holds
+    /// them: the browse window, or the record sheet's run pane. The list takes
+    /// the height it is given, the pager on its bottom edge.
+    pub(crate) fn browse_rows_ui(ui: &mut egui::Ui, snap: &BrowseSnap, out: &mut BrowseOut) {
         let (thread, page, pages, loading) = (snap.thread, snap.page, snap.pages, snap.loading);
         let (error, rows) = (&snap.error, &snap.rows);
-        let base = snap.offset;
         ui.add_space(6.0);
         if let Some(e) = &error {
             ui.label(egui::RichText::new(e).weak());
             ui.add_space(4.0);
             return;
         }
-        // The window's list opens on a few ghost rows and grows to its cap
-        // when the run lands (the versions panel does the same).
-        let grow_id = egui::Id::new(("run_grow", thread as u8, &snap.name));
+        if let Some(about) = &snap.about {
+            label_about_ui(ui, about, out);
+        }
+        let mut find = snap.find.clone();
+        let field = crate::ui::field::Field::singleline(&mut find)
+            .hint("Find in this run")
+            .width(ui.available_width() - crate::ui::field::margin().sum().x);
+        if ui.add(field).changed() {
+            out.act = Some(Act::Find(find));
+        }
+        ui.add_space(crate::ui::tokens::space::S3);
         if loading && rows.is_empty() {
-            let top = ui.cursor().top();
             for i in 0..3 {
                 crate::ui::ghost_row(ui, THUMB, THUMB, i);
                 ui.add_space(crate::ui::tokens::space::S2);
                 ui.separator();
                 ui.add_space(crate::ui::tokens::space::S2);
             }
-            ui.ctx().animate_value_with_time(grow_id, ui.cursor().top() - top, 0.0);
             return;
         }
-        let grow = snap.about.as_ref().map_or(0.0, |a| label_about_ui(ui, a, out, fill));
         if rows.is_empty() {
-            ui.label(egui::RichText::new("No records on this page of the run").weak());
+            let none = if snap.find.trim().is_empty() { "No records in this run" } else { "No matches in this run" };
+            ui.label(egui::RichText::new(none).weak());
         }
-        let list_h = ui
-            .ctx()
-            .animate_value_with_time(grow_id, 440.0 - grow, crate::versions::GROW_ANIM);
         let list = |ui: &mut egui::Ui, out: &mut BrowseOut| {
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt((thread as u8, &snap.name))
-            .max_height(if fill { f32::INFINITY } else { list_h });
-        // The window offers the list only egui's default frame height, so
-        // a run that scrolls asks for its cap outright and the frame grows
-        // to it once, rather than stopping a row short of the pager.
-        if !fill {
-            area = area.min_scrolled_height(list_h);
-        }
+        let area = egui::ScrollArea::vertical().id_salt((thread as u8, &snap.name));
         area.show(ui, |ui| {
-                // A paged run keeps the list at full height on every
-                // page, so the pager under it stays put under the
-                // cursor when a short last page turns up.
-                if pages > 1 && !fill {
-                    ui.set_min_height(list_h);
-                }
-                for (i, r) in rows.iter().enumerate() {
+                for r in rows {
                     // Acts name the release in the panel, not the row on
                     // the page.
-                    let i = base + i;
+                    let i = r.index;
                     let bg = ui.painter().add(egui::Shape::Noop);
                     let row = ui.horizontal(|ui| {
                         let (trect, tresp) = ui.allocate_exact_size(
@@ -1294,10 +1403,6 @@ impl App {
             if pages <= 1 && thread != BrowseThread::Artist {
                 return;
             }
-            // Pinned, the pager sits on the edge like the tracks footer does.
-            if !fill {
-                ui.add_space(4.0);
-            }
             // At its buttons' height, so it never reaches past a held frame.
             crate::ui::control_row(ui, |ui| ui.horizontal(|ui| {
                 if thread == BrowseThread::Artist {
@@ -1345,35 +1450,48 @@ impl App {
             }));
             // The footer's hairline, over the pager: drawn after the row,
             // which in the pinned (bottom-up) layout puts it above.
-            if fill {
-                ui.separator();
-            }
+            ui.separator();
         };
-        if fill {
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                pager(ui, out);
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| list(ui, out));
-            });
-        } else {
-            list(ui, out);
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             pager(ui, out);
-        }
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| list(ui, out));
+        });
     }
 
     /// What the rows asked for: sleeves to fetch, a record to open, want
     /// or dig, a page turn, and the hovered row's detail warmed.
-    pub(crate) fn browse_apply(&mut self, ctx: &egui::Context, thread: BrowseThread, out: BrowseOut) {
+    pub(crate) fn browse_apply(&mut self, ctx: &egui::Context, key: u64, out: BrowseOut) {
         // Sleeves for the rows that were on screen, requested once the frame
         // has released its borrows. CDN downloads, outside the request pace.
         for u in out.want_covers {
             self.dig_cover(&u);
         }
+        let Some((thread, in_sheet)) = self.run(key).map(|p| (p.thread, p.in_sheet)) else {
+            return;
+        };
+        // The run last used is the one a record sheet opens beside.
+        if out.act.is_some() {
+            self.browse_front = key;
+        }
+        // Resting on a row: have its tracklist ready before the click.
+        let warm = out
+            .hover_row
+            .and_then(|i| self.run(key).and_then(|p| p.releases.get(i)))
+            .map(|r| r.release_id);
         let row_of = |i: usize| -> Option<&BrowseRelease> {
-            self.browse_panel.as_ref().and_then(|p| p.releases.get(i))
+            self.run(key).and_then(|p| p.releases.get(i))
         };
         match out.act {
             Some(Act::Open(i)) => {
                 if let Some(r) = row_of(i).cloned() {
+                    // A run read in the sheet's pane stands up as a window of
+                    // its own, so it stays beside the record opened from it.
+                    if in_sheet {
+                        if let Some(p) = self.run_mut(key) {
+                            p.in_sheet = false;
+                        }
+                        self.set_sheet_pane(crate::vinyl_sheet::SheetPane::Tracks);
+                    }
                     self.open_run_row(&r, ctx);
                 }
             }
@@ -1398,8 +1516,7 @@ impl App {
                     // its own, when Discogs listed one.
                     let label_name = match thread {
                         BrowseThread::Label => self
-                            .browse_panel
-                            .as_ref()
+                            .run(key)
                             .map(|p| p.name.clone())
                             .filter(|n| n != "…"),
                         BrowseThread::Artist => {
@@ -1411,31 +1528,48 @@ impl App {
                     self.show_dig_window();
                 }
             }
-            Some(Act::Page(p)) => self.fetch_browse_page(p),
+            Some(Act::Page(p)) => {
+                if let Some(panel) = self.run_mut(key) {
+                    panel.page = p;
+                }
+            }
+            Some(Act::Find(find)) => {
+                if let Some(panel) = self.run_mut(key) {
+                    panel.find = find;
+                    panel.page = 1;
+                }
+            }
+            // Another of the artist's names takes this frame's place.
             Some(Act::Name(i)) => {
-                let family = self.browse_panel.as_ref().map(|p| p.family.clone()).unwrap_or_default();
+                let Some(old) = self.take_run(key) else {
+                    return;
+                };
+                let (family, win, offset) = (old.family.clone(), old.win, old.offset);
+                self.park_run(old);
                 if let Some((r, _)) = family.get(i).cloned() {
                     self.open_run_page(BrowseThread::Artist, r.id, crate::dig::strip_disambiguator(&r.name).to_string());
                     if let Some(p) = self.browse_panel.as_mut() {
-                        p.family = family;
+                        (p.family, p.win, p.offset, p.in_sheet) = (family, win, offset, in_sheet);
+                        crate::ui::window::raise(ctx, browse_window(win));
                     }
                 }
             }
-            Some(Act::Label(r)) => self.open_run_page(BrowseThread::Label, r.id, r.name),
+            Some(Act::Label(r)) => {
+                // Asked from a window, it opens as one, not in a sheet that
+                // happens to be showing another run.
+                use crate::vinyl_sheet::SheetPane;
+                if !in_sheet && self.vinyl_sheet.as_ref().is_some_and(|s| s.pane == SheetPane::Run) {
+                    self.set_sheet_pane(SheetPane::Tracks);
+                }
+                self.open_run_page(BrowseThread::Label, r.id, r.name)
+            }
             Some(Act::Sort(by_alias)) => {
                 self.config.artist_run_by_alias = by_alias;
                 self.save_config();
-                self.adopt_run();
+                self.refilter_browse_page();
             }
             None => {}
         }
-        // Resting on a row: have its tracklist ready before the click.
-        let warm = out.hover_row.and_then(|i| {
-            self.browse_panel
-                .as_ref()
-                .and_then(|p| p.releases.get(i))
-                .map(|r| r.release_id)
-        });
         if let Some(id) = warm {
             self.warm_release_detail(id);
         }
@@ -1561,6 +1695,22 @@ mod tests {
     /// Discogs lists a run by role, each group starting over at the first
     /// year; by date the groups interleave into one timeline, by alias the
     /// artist's own records lead, then each other name A to Z, then others'.
+    #[test]
+    fn find_wants_every_word_somewhere_in_the_row() {
+        let r = release(1, "Trinity", "Night Drive EP", "12");
+        assert!(found(&r, ""));
+        assert!(found(&r, "drive ntd010 2019"));
+        assert!(!found(&r, "drive cascade"));
+    }
+
+    #[test]
+    fn spring_overshoots_a_little_then_settles() {
+        assert_eq!(spring(0.0), 0.0);
+        let peak = (0..50).map(|i| spring(i as f32 / 100.0)).fold(0.0, f32::max);
+        assert!(peak > 1.02 && peak < 1.15, "{peak}");
+        assert_eq!(spring(SPRING_SECS), 1.0);
+    }
+
     #[test]
     fn sort_run_orders_the_whole_run() {
         let row = |id, artist: &str, title: &str, year| BrowseRelease {

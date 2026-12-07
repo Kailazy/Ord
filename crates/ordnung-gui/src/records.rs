@@ -346,6 +346,7 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         cursor: Option<usize>,
+        follow: bool,
     ) -> Option<Pick> {
         // Snapshot what we're drawing so the row loop can borrow `self` for
         // cover lookups without fighting the borrow on `record_search`.
@@ -386,7 +387,7 @@ impl App {
                 // Only the first few are drawn. The popup is a quick answer, so
                 // it shows a glanceable handful and lets the footer account for
                 // the rest, rather than becoming a list to scroll through.
-                let shown = hits.len().min(RECORD_HITS_SHOWN);
+                let shown = hits.len().min(self.records_cap());
                 for (i, hit) in hits.iter().take(shown).enumerate() {
                     let selected = cursor == Some(i);
                     let tex = match self.dig_covers.get(&hit.thumb_url) {
@@ -404,7 +405,13 @@ impl App {
                     // already in memory.
                     let owned = self.vinyl_owned.contains(&hit.release_id);
                     let wanted = self.vinyl_wanted.contains(&hit.release_id);
-                    match record_row(ui, hit, selected, tex, owned, wanted) {
+                    let top = ui.cursor().top();
+                    let act = record_row(ui, hit, selected, tex, owned, wanted);
+                    if selected && follow {
+                        let x = ui.min_rect().x_range();
+                        ui.scroll_to_rect(egui::Rect::from_x_y_ranges(x, top..=ui.cursor().top()), None);
+                    }
+                    match act {
                         Some(RowAct::Open) => chosen = Some(Pick::Record(hit.clone())),
                         // Wanting or collecting leaves the popup up: the whole
                         // point of a lookup list is to work down it, and
@@ -565,6 +572,21 @@ impl App {
         }
     }
 
+    /// How many record rows the lane draws: a glance, or all that was
+    /// fetched once "Show more results" is asked.
+    fn records_cap(&self) -> usize {
+        if self.search_expanded {
+            RECORD_PER_PAGE as usize
+        } else {
+            RECORD_HITS_SHOWN
+        }
+    }
+
+    /// The answer holds more records than the short list shows.
+    pub(crate) fn more_records(&self) -> bool {
+        matches!(&self.record_search, RecordSearch::Done { hits, .. } if hits.len() > RECORD_HITS_SHOWN)
+    }
+
     /// How many rows the Discogs list currently has, for keyboard navigation.
     ///
     /// Counts what's *drawn*, not what was fetched: arrowing past the last
@@ -574,7 +596,7 @@ impl App {
     pub(crate) fn pick_count(&self) -> usize {
         match &self.record_search {
             RecordSearch::Done { hits, runs, .. } => {
-                hits.len().min(RECORD_HITS_SHOWN) + shown_runs(runs).len()
+                hits.len().min(self.records_cap()) + shown_runs(runs).len()
             }
             _ => 0,
         }
@@ -584,7 +606,7 @@ impl App {
     pub(crate) fn pick_at(&self, i: usize) -> Option<Pick> {
         match &self.record_search {
             RecordSearch::Done { hits, runs, .. } => {
-                let shown = hits.len().min(RECORD_HITS_SHOWN);
+                let shown = hits.len().min(self.records_cap());
                 if i < shown {
                     return hits.get(i).cloned().map(Pick::Record);
                 }

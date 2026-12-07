@@ -20,6 +20,8 @@ use crate::ui::tokens::{color, radius, space};
 
 /// How many suggestions the popup shows.
 pub(crate) const MAX_SEARCH_HITS: usize = 5;
+/// And how many once "Show more results" is asked.
+const MORE_SEARCH_HITS: usize = 40;
 
 /// Motion for the popup itself: how long the panel takes to settle open or fade
 /// away. Short enough to feel immediate under fast typing, long enough that the
@@ -54,11 +56,15 @@ impl App {
             self.search_hits.clear();
             self.search_popup_open = false;
             self.search_cursor = None;
+            self.search_expanded = false;
             self.reset_record_search();
             return;
         }
         let hits = Catalog::open(&self.db_path)
-            .and_then(|c| ordnung_core::search::search_library(&c, &q, MAX_SEARCH_HITS))
+            .and_then(|c| {
+                let limit = if self.search_expanded { MORE_SEARCH_HITS } else { MAX_SEARCH_HITS };
+                ordnung_core::search::search_library(&c, &q, limit)
+            })
             .unwrap_or_default();
         // Restart the row cascade only when the list actually changed. A query
         // that narrows to the same five hits (or a debounce tick that lands on
@@ -105,6 +111,7 @@ impl App {
     /// opens the popup.
     pub(crate) fn search_for(&mut self, query: String) {
         self.search_query = query;
+        self.search_expanded = false;
         self.refresh_search_hits();
         self.start_record_search();
     }
@@ -248,6 +255,7 @@ impl App {
         }
         // Arrow/Enter handling only applies when there's a list to move through;
         // with the popup showing "No matches" the keys still belong to the table.
+        let mut stepped = false;
         if want_open && !dismissing && focused && n > 0 {
             let (down, up, enter) = ctx.input_mut(|i| {
                 (
@@ -256,6 +264,7 @@ impl App {
                     i.key_pressed(egui::Key::Enter),
                 )
             });
+            stepped = down || up;
             if down {
                 self.search_cursor = Some(match self.search_cursor {
                     Some(i) if i + 1 < n => i + 1,
@@ -325,7 +334,12 @@ impl App {
         // Set when the "Show every match in the table" row is clicked; acted on
         // after the Area closure, which holds `&mut self`.
         let mut filter_clicked = false;
-        let query = self.search_query.trim().to_string();
+        let mut more_clicked = false;
+        let expanded = self.search_expanded;
+        // Whether there is, or may be, more than the short lists hold.
+        let has_more = expanded || self.search_hits.len() >= MAX_SEARCH_HITS || self.more_records();
+        // The long lists scroll inside what the screen has under the field.
+        let max_h = (ctx.screen_rect().bottom() - field.rect.bottom() - 32.0).max(200.0);
         // `want_open` is this frame's intent; Esc above may have just revoked it.
         let want_open = want_open && !dismissing;
         let hits = self.search_hits.clone();
@@ -367,6 +381,7 @@ impl App {
                         // membership pill, even while that lane is absent, so
                         // the popup doesn't widen when it joins.
                         ui.set_width(field.rect.width().max(460.0));
+                        egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| {
                         lane_header(ui, "Yours", color::accent());
                         if hits.is_empty() {
                             ui.add_space(space::S2);
@@ -383,7 +398,8 @@ impl App {
                             let selected = cursor == Some(i);
                             // Each row trails the one above it, so the list unrolls
                             // top-down instead of five things appearing at once.
-                            let enter = row_enter_t(since_shown, i);
+                            let enter = row_enter_t(since_shown, i.min(MAX_SEARCH_HITS));
+                            let top = ui.cursor().top();
                             // Resolve the row's artwork from whichever cache owns it,
                             // and note a miss so the loader is asked *after* the
                             // closure (it needs `&mut self`, borrowed here).
@@ -418,6 +434,10 @@ impl App {
                                 SearchHit::Vinyl { .. } => None,
                             };
                             let act = search_hit_row(ui, &scored.hit, selected, tex, enter, state);
+                            if selected && stepped {
+                                let x = ui.min_rect().x_range();
+                                ui.scroll_to_rect(egui::Rect::from_x_y_ranges(x, top..=ui.cursor().top()), None);
+                            }
                             if act.open {
                                 chosen = Some(scored.hit.clone());
                             }
@@ -434,14 +454,24 @@ impl App {
                         // *names*, and a word that names nothing may still appear
                         // in forty filenames.
                         ui.separator();
-                        filter_clicked = show_all_row(ui, &query);
+                        filter_clicked = action_row(ui, "⚟", "Show every match in the table", shortcut_hint());
+                        if has_more {
+                            let (glyph, text) = if expanded {
+                                ("⏶", "Show fewer results")
+                            } else {
+                                ("⏷", "Show more results")
+                            };
+                            more_clicked = action_row(ui, glyph, text, "");
+                        }
                         // The second lane: what exists, under what you have. It
                         // draws its own header and states (loading, empty,
                         // failed), and nothing at all until a lookup was asked.
                         record_chosen = self.draw_record_results(
                             ui,
                             cursor.and_then(|c| c.checked_sub(hits.len())),
+                            stepped,
                         );
+                        });
                     });
             });
         if let Some(slot) = slot {
@@ -468,7 +498,7 @@ impl App {
         // fade, and the row cascade that outlasts it. egui only repaints on
         // demand, so without this the animation would advance a frame at a time
         // as incidental events happened to land.
-        if since_shown < ROW_ANIM + ROW_STAGGER * lib_n as f32 {
+        if since_shown < ROW_ANIM + ROW_STAGGER * lib_n.min(MAX_SEARCH_HITS) as f32 {
             ctx.request_repaint();
         }
 
@@ -506,7 +536,11 @@ impl App {
                 self.play_track(id, path);
             }
         }
-        if filter_clicked {
+        if more_clicked {
+            self.search_expanded = !self.search_expanded;
+            self.search_cursor = None;
+            self.refresh_search_hits();
+        } else if filter_clicked {
             self.filter_table_by_search();
         } else if let Some(pick) = record_chosen {
             self.open_pick(pick, &ctx);
@@ -530,11 +564,9 @@ pub(crate) fn lane_header(ui: &mut egui::Ui, label: &str, colour: egui::Color32)
     ui.add_space(space::S1);
 }
 
-/// The popup's last row: hand this query to the table filter instead of opening
-/// one hit. Deliberately plain next to the artwork rows above it — it is a
-/// different kind of answer, not a sixth result, and shouldn't compete with them
-/// for the eye.
-fn show_all_row(ui: &mut egui::Ui, query: &str) -> bool {
+/// A plain row under the hits that acts on the query rather than naming a
+/// result, so it shouldn't compete with the artwork rows for the eye.
+fn action_row(ui: &mut egui::Ui, glyph: &str, text: &str, hint: &str) -> bool {
     const ROW_H: f32 = 26.0;
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), ROW_H),
@@ -543,7 +575,7 @@ fn show_all_row(ui: &mut egui::Ui, query: &str) -> bool {
     // Wash first, then the content over it — the row is one target, so it
     // highlights as one rather than lighting up behind the text only.
     let t = ui.ctx().animate_bool_with_time(
-        ui.id().with(("show_all_hover", query)),
+        ui.id().with(("action_row_hover", text)),
         resp.hovered(),
         ROW_HIGHLIGHT_ANIM,
     );
@@ -563,21 +595,21 @@ fn show_all_row(ui: &mut egui::Ui, query: &str) -> bool {
     p.text(
         egui::pos2(rect.left() + space::S3, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        "⚟",
+        glyph,
         egui::FontId::proportional(11.0),
         color::LABEL_3,
     );
     p.text(
         egui::pos2(rect.left() + space::S3 + 16.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        "Show every match in the table",
+        text,
         egui::FontId::proportional(14.0),
         text_color,
     );
     p.text(
         egui::pos2(rect.right() - space::S3, rect.center().y),
         egui::Align2::RIGHT_CENTER,
-        shortcut_hint(),
+        hint,
         egui::FontId::proportional(11.0),
         color::LABEL_3,
     );

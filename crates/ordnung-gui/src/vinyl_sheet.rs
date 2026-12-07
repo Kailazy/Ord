@@ -597,17 +597,11 @@ impl App {
     ) {
         // Asked for: on top of whatever window asked.
         crate::ui::window::raise(ctx, sheet_window());
+        // Beside a run window, never over it.
+        self.make_room_for_sheet(ctx, sheet_window(), SHEET_W);
         if let Some(s) = self.vinyl_sheet.as_mut().filter(|s| s.release_id == release_id) {
             s.hidden = false;
             return;
-        }
-        // Opening, not swapping records in a sheet that is up: it goes
-        // beside a run window, never over it.
-        if crate::ui::glass::opening(ctx, sheet_glass()) {
-            let w = egui::AreaState::load(ctx, sheet_window())
-                .and_then(|s| s.size)
-                .map_or(SHEET_W + ctx.style().spacing.window_margin.sum().x, |s| s.x);
-            self.make_room_for_sheet(ctx, w);
         }
         self.stop_sheet_video();
         self.vinyl_sheet = Some(VinylSheet {
@@ -1655,7 +1649,7 @@ impl App {
         let mut act: Option<Act> = None;
         // The run pane's rows, snapshotted before the window borrows `self`;
         // applied after it (see `browse_rows_ui`).
-        let run_snap = self.browse_snapshot();
+        let run_snap = self.browse_panel.as_ref().map(|p| p.key).and_then(|k| self.browse_snapshot(k));
         let mut run_out = crate::browse_page::BrowseOut::default();
         let pane = self.vinyl_sheet.as_ref().unwrap().pane;
         // The tracklist row a hover-less mark sits on: the line the sheet was
@@ -1732,7 +1726,7 @@ impl App {
         let beside = self
             .run_window_rect(ctx)
             .filter(|_| pane == SheetPane::Tracks)
-            .map(|r| r.translate(egui::vec2(self.run_nudge, 0.0)));
+            .map(|r| r.translate(egui::vec2(self.run_slide.remaining(), 0.0)));
 
         crate::ui::window::Window::new(format!("{artist} — {title}"))
             // Not the old `vinyl-sheet`: egui keeps the window's height
@@ -1746,6 +1740,7 @@ impl App {
             .spawn_with(egui::Id::new("vinyl-sheet-spawn"))
             // Unless a run stands as a window: then beside it.
             .beside(beside)
+            .nudge(self.sheet_slide.step(ctx))
             .open(&mut open)
             // The header under the cover names the record; a title bar
             // would say it twice.
@@ -2301,7 +2296,7 @@ impl App {
 
                 if let Some(snap) = run_open {
                     ui.add_space(crate::ui::tokens::space::S2);
-                    crate::App::browse_rows_ui(ui, snap, &mut run_out, true);
+                    crate::App::browse_rows_ui(ui, snap, &mut run_out);
                 } else {
                     if loading {
                         // Rows at the tracklist's own height and columns,
@@ -2710,7 +2705,7 @@ impl App {
         // The run pane's rows asked for things too (a sleeve, a record to
         // open, a page turn): applied like the browse window applies them.
         if let Some(snap) = run_snap.filter(|_| pane == SheetPane::Run) {
-            self.browse_apply(ctx, snap.thread, run_out);
+            self.browse_apply(ctx, snap.key, run_out);
         }
         if !open {
             // Closing the record takes its video with it: the panel is that
@@ -2977,7 +2972,7 @@ impl App {
 
     /// The window keeps its height across panes (and across records: it
     /// is one window whose content changes), so a switch never resizes it.
-    fn set_sheet_pane(&mut self, pane: SheetPane) {
+    pub(crate) fn set_sheet_pane(&mut self, pane: SheetPane) {
         if let Some(s) = self.vinyl_sheet.as_mut() {
             s.pane = pane;
         }

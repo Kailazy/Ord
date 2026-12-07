@@ -28,7 +28,7 @@ const PANEL_W: f32 = 560.0;
 
 /// How long the list takes to grow from its ghost rows to the rows that
 /// landed.
-pub(crate) const GROW_ANIM: f32 = 0.2;
+const GROW_ANIM: f32 = 0.2;
 
 /// Side of a row's sleeve thumbnail. Sized to the two text lines beside it, so
 /// the covers read as a scannable column rather than dominating the row — you
