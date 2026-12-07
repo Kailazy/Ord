@@ -129,7 +129,7 @@ mod tests {
                 .at(egui::Align2::LEFT_TOP, egui::pos2(40.0, 40.0))
                 .show(ctx, |ui| ui.label("b"));
             if raise_a {
-                ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::new("A")));
+                super::super::window::raise(ctx, egui::Id::new("A"));
             }
             end_pass(ctx);
         });

@@ -68,6 +68,11 @@ fn sheet_glass() -> egui::Id {
     egui::Id::new("vinyl-sheet-glass")
 }
 
+/// The sheet's window id: one for every record.
+fn sheet_window() -> egui::Id {
+    egui::Id::new("record-sheet")
+}
+
 /// One line of the sheet: a Discogs tracklist position, or a leftover video
 /// (album rip, live set) shown under its own heading.
 pub(crate) struct SheetRow {
@@ -539,6 +544,7 @@ impl App {
     pub(crate) fn open_vinyl_sheet(&mut self, key: VinylCoverKey, ctx: &egui::Context) {
         if let Some(s) = self.vinyl_sheet.as_mut().filter(|s| s.key == Some(key)) {
             // Already open, or playing on from the bar: bring it back.
+            crate::ui::window::raise(ctx, sheet_window());
             s.hidden = false;
             return;
         }
@@ -589,6 +595,8 @@ impl App {
         cover_url: Option<String>,
         ctx: &egui::Context,
     ) {
+        // Asked for: on top of whatever window asked.
+        crate::ui::window::raise(ctx, sheet_window());
         if let Some(s) = self.vinyl_sheet.as_mut().filter(|s| s.release_id == release_id) {
             s.hidden = false;
             return;
@@ -1715,7 +1723,7 @@ impl App {
         crate::ui::window::Window::new(format!("{artist} — {title}"))
             // Not the old `vinyl-sheet`: egui keeps the window's height
             // under its id, and that one carried a content-sized height.
-            .id(egui::Id::new("record-sheet"))
+            .id(sheet_window())
             // One backdrop for every record: the press that opens a sheet
             // primes it before the record is known.
             .glass_id(sheet_glass())

@@ -42,6 +42,15 @@ enum Place {
     Anchor(egui::Align2, egui::Vec2),
 }
 
+/// Bring the window with this id to the top of the stack: for the call that
+/// opens it. egui raises a window that appears, but one already up and
+/// asked to show something else (the record sheet, from a click in the dig
+/// window over it) would stay where it was. Escape follows the same order
+/// (see `escape`).
+pub fn raise(ctx: &egui::Context, id: egui::Id) {
+    ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
+}
+
 /// Half the side of the square a corner grip answers to: a little more
 /// than egui's own, so the corner is caught without aiming for the pixel.
 /// Set into the style by `theme`, read back from it here so the blockers

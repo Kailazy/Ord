@@ -572,12 +572,19 @@ fn label_about_ui(ui: &mut egui::Ui, about: &discogs::LabelDetail, out: &mut Bro
     grow
 }
 
+/// The artist or label window's id: one for every run.
+fn browse_window() -> egui::Id {
+    egui::Id::new("browse-page")
+}
+
 impl App {
     /// Swap in the run asked for when it was open earlier this session: a
     /// run another one replaces is parked, not dropped, so artist → label
     /// → artist costs no second fetch. `id` 0 matches a label by name, as
     /// a label page is opened before its id is known.
     fn browse_restore(&mut self, thread: BrowseThread, id: u64, name: &str) -> bool {
+        // Every open comes through here: on top of whatever asked.
+        crate::ui::window::raise(&self.egui_ctx, browse_window());
         // A half-read run is dropped too: its pages would land on nobody,
         // and a fresh read is one request a page.
         if let Some(p) = self.browse_panel.take().filter(|p| !p.loading && !p.reading()) {
@@ -833,7 +840,7 @@ impl App {
         let mut shuffle = false;
         let title = crate::ui::icon_text(thread_icon(snap.thread), &snap.name, crate::ui::tokens::font::title());
         crate::ui::window::Window::new(title)
-            .id(egui::Id::new("browse-page"))
+            .id(browse_window())
             .open(&mut open)
             .resizable_height()
             .default_width(PANEL_W)

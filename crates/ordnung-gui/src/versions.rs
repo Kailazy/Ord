@@ -107,6 +107,10 @@ fn year_of(released: &str) -> &str {
     released.split('-').next().unwrap_or("").trim()
 }
 
+fn versions_window(release_id: u64) -> egui::Id {
+    egui::Id::new(("versions", release_id))
+}
+
 impl App {
     /// Open the versions panel for a record in one of the lists.
     pub(crate) fn open_versions(&mut self, key: VinylCoverKey, ctx: &egui::Context) {
@@ -122,6 +126,7 @@ impl App {
             loading: true,
             error: None,
         });
+        crate::ui::window::raise(ctx, versions_window(record.release_id));
         self.spawn_versions_fetch(record.release_id, ctx.clone());
     }
 
@@ -144,6 +149,7 @@ impl App {
             loading: true,
             error: None,
         });
+        crate::ui::window::raise(ctx, versions_window(release_id));
         self.spawn_versions_fetch(release_id, ctx.clone());
     }
 
@@ -239,7 +245,7 @@ impl App {
         let mut act: Option<Act> = None;
         let mut open = true;
         crate::ui::window::Window::new(format!("Versions — {artist} — {title}"))
-            .id(egui::Id::new(("versions", current)))
+            .id(versions_window(current))
             .open(&mut open)
             .resizable_height()
             .default_width(PANEL_W)
