@@ -532,8 +532,8 @@ fn label_about_ui(ui: &mut egui::Ui, about: &discogs::LabelDetail, out: &mut Bro
         return;
     }
     let name = |r: &discogs::NamedRef| crate::dig::strip_disambiguator(&r.name).to_string();
-    if about.parent.is_some() || !about.sublabels.is_empty() {
-        ui.add_space(space::S2);
+    let family = about.parent.is_some() || !about.sublabels.is_empty();
+    if family {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let text = |ui: &mut egui::Ui, t: &str, ink| {
@@ -578,7 +578,9 @@ fn label_about_ui(ui: &mut egui::Ui, about: &discogs::LabelDetail, out: &mut Bro
         });
     }
     if !about.profile.is_empty() {
-        ui.add_space(space::S2);
+        if family {
+            ui.add_space(space::S2);
+        }
         let id = egui::Id::new(("label-profile", about.id));
         let open = ui.data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(false);
         let ink = egui::TextFormat::simple(font::body(), color::LABEL_2);
@@ -614,8 +616,9 @@ fn label_about_ui(ui: &mut egui::Ui, about: &discogs::LabelDetail, out: &mut Bro
             }
         }
     }
-    ui.add_space(space::S3);
+    ui.add_space(space::S4);
     ui.separator();
+    ui.add_space(space::S2);
 }
 
 /// An artist or label window's id.
@@ -935,7 +938,7 @@ impl App {
                 panel.loading = false;
                 panel.error = Some(e);
             }
-            Err(e) => self.status = format!("Couldn't read all of the run: {e}"),
+            Err(e) => self.status = format!("Couldn't load every release: {e}"),
         }
     }
 
@@ -1192,7 +1195,10 @@ impl App {
     pub(crate) fn browse_rows_ui(ui: &mut egui::Ui, snap: &BrowseSnap, out: &mut BrowseOut) {
         let (thread, page, pages, loading) = (snap.thread, snap.page, snap.pages, snap.loading);
         let (error, rows) = (&snap.error, &snap.rows);
-        ui.add_space(6.0);
+        // A label's header sits right under the title.
+        if snap.about.is_none() {
+            ui.add_space(6.0);
+        }
         if let Some(e) = &error {
             ui.label(egui::RichText::new(e).weak());
             ui.add_space(4.0);
@@ -1203,7 +1209,7 @@ impl App {
         }
         let mut find = snap.find.clone();
         let field = crate::ui::field::Field::singleline(&mut find)
-            .hint("Find in this run")
+            .hint("Search")
             .width(ui.available_width() - crate::ui::field::margin().sum().x);
         if ui.add(field).changed() {
             out.act = Some(Act::Find(find));
@@ -1219,7 +1225,7 @@ impl App {
             return;
         }
         if rows.is_empty() {
-            let none = if snap.find.trim().is_empty() { "No records in this run" } else { "No matches in this run" };
+            let none = if snap.find.trim().is_empty() { "No records" } else { "No matches" };
             ui.label(egui::RichText::new(none).weak());
         }
         let list = |ui: &mut egui::Ui, out: &mut BrowseOut| {
@@ -1421,14 +1427,14 @@ impl App {
                 if pages > 1 {
                     if ui
                         .add_enabled(page > 1 && !loading, egui::Button::new("←"))
-                        .on_hover_note("Earlier in the run")
+                        .on_hover_note("Previous page")
                         .clicked()
                     {
                         out.act = Some(Act::Page(page - 1));
                     }
                     if ui
                         .add_enabled(page < pages && !loading, egui::Button::new("→"))
-                        .on_hover_note("Later in the run")
+                        .on_hover_note("Next page")
                         .clicked()
                     {
                         out.act = Some(Act::Page(page + 1));
@@ -1445,7 +1451,7 @@ impl App {
                 }
                 if snap.reading {
                     ui.spinner();
-                    ui.label(egui::RichText::new("Reading the rest of the run…").weak());
+                    ui.label(egui::RichText::new("Loading more…").weak());
                 }
             }));
             // The footer's hairline, over the pager: drawn after the row,

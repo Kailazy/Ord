@@ -531,7 +531,7 @@ fn vinyl_cell_menu(
     }
     if ui
         .button("Browse the label")
-        .on_hover_note("The label's whole run as a list, your shelves marked")
+        .on_hover_note("All releases on this label")
         .clicked()
     {
         *action = Some(VinylGridAction::Label(c.key));

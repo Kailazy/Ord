@@ -1424,7 +1424,7 @@ impl App {
                     }
                     if ui
                         .button("Browse the label")
-                        .on_hover_note("The label's whole run as a list, your shelves marked")
+                        .on_hover_note("All releases on this label")
                         .clicked()
                     {
                         act = Some(SellerAct::LabelPage(idx));
