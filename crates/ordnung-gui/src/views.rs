@@ -58,6 +58,41 @@ fn health_tabs(
     switch
 }
 
+/// A shelf tab's fill and accent underline, and the ink its label or mark
+/// takes: top-rounded only, since the bottom edge runs into the content
+/// below, which is what makes a tab read as a tab rather than a pill.
+fn tab_chrome(ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response, active: bool) -> egui::Color32 {
+    use crate::ui::tokens::{color, radius, space};
+    let rounding = egui::Rounding {
+        nw: radius::SM,
+        ne: radius::SM,
+        sw: 0.0,
+        se: 0.0,
+    };
+    if active {
+        ui.painter().rect_filled(rect, rounding, color::surface_hi());
+        // Underlined in the accent, the way a selected browser tab is
+        // marked: colour, not just fill, so it's legible at a glance.
+        let y = rect.bottom() - 1.0;
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.left() + space::S2, y),
+                egui::pos2(rect.right() - space::S2, y),
+            ],
+            egui::Stroke::new(2.0, color::accent()),
+        );
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, rounding, color::surface());
+    }
+    // Hover lifts an inactive label toward full contrast, so the tab answers
+    // the pointer before it's clicked.
+    if active || resp.hovered() {
+        color::LABEL
+    } else {
+        color::LABEL_2
+    }
+}
+
 /// The vinyl view's shelf tabs: Collection and Wantlist, drawn as browser-style
 /// tabs — rounded on top only, the active one filled and underlined in the
 /// accent while the inactive one recedes. Every tab is [`crate::ui::control_h`]
@@ -66,10 +101,53 @@ fn health_tabs(
 /// Both shelves are the same grid of the same records, so stacking them
 /// buried the wantlist under a large collection; as tabs, either is one click
 /// away. Returns the tab the user clicked, if any; the caller owns the switch.
-fn vinyl_tabs(ui: &mut egui::Ui, current: VinylTab) -> Option<VinylTab> {
+///
+/// `rest` is the least room the row needs right of the strip. When the worded
+/// strip would leave less, every tab drops to its mark alone, so a narrow
+/// window squeezes the tabs and not the search field into its neighbours.
+fn vinyl_tabs(ui: &mut egui::Ui, current: VinylTab, rest: f32) -> Option<VinylTab> {
     use crate::ui::tokens::{color, font, radius, space};
 
+    const LABELS: [&str; 3] = ["Collection", "Wantlist", "Market"];
+    let bold_w = |ui: &egui::Ui, label: &str| {
+        ui.painter()
+            .layout_no_wrap(label.to_string(), font::strong(font::headline().size), color::LABEL)
+            .size()
+            .x
+    };
+    // Room for the shelf mark before the words, on the two shelf tabs.
+    let mark_room = crate::ui::icon::SHELF_R * 2.0 + space::S2 + 2.0;
+    // The map's square, the three worded tabs and the gaps between them.
+    let worded = crate::ui::control_h(ui)
+        + space::S1
+        + LABELS.iter().map(|l| bold_w(ui, l) + space::S4 * 2.0 + space::S1).sum::<f32>()
+        + 2.0 * mark_room;
+    let icons_only = worded + rest > ui.available_width();
+
     let tab = |ui: &mut egui::Ui, label: &str, active: bool, tip: &str, mark: Option<VinylList>| -> bool {
+        if icons_only {
+            // A square like the map's, the mark centred in it. The Market
+            // has no shelf mark, so it wears the storefront its sidebar row does.
+            let h = crate::ui::control_h(ui);
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(h, h), egui::Sense::click());
+            let ink = tab_chrome(ui, rect, &resp, active);
+            match mark {
+                Some(list) => {
+                    crate::ui::icon::shelf(ui.painter(), rect.center(), crate::ui::icon::SHELF_R, ink, true, list)
+                }
+                None => {
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        named(icons::STOREFRONT),
+                        font::icon(font::body().size + 2.0),
+                        ink,
+                    );
+                }
+            }
+            // The words are gone from the tab, so the note names it.
+            return resp.on_hover_note(format!("{label}. {tip}")).clicked();
+        }
         let text_font = if active {
             font::strong(font::headline().size)
         } else {
@@ -84,59 +162,14 @@ fn vinyl_tabs(ui: &mut egui::Ui, current: VinylTab) -> Option<VinylTab> {
         // active: bold runs a touch wider, and sizing each state from its own
         // galley made the strip (and the search field right of it) shift a few
         // pixels on every tab switch.
-        let bold =
-            ui.painter()
-                .layout_no_wrap(label.to_string(), font::strong(font::headline().size), color::LABEL);
-        // Room for the shelf mark before the words, on the two shelf tabs.
-        let mark_w = if mark.is_some() {
-            crate::ui::icon::SHELF_R * 2.0 + space::S2 + 2.0
-        } else {
-            0.0
-        };
+        let mark_w = if mark.is_some() { mark_room } else { 0.0 };
         let size = egui::vec2(
-            bold.size().x + mark_w + space::S4 * 2.0,
+            bold_w(ui, label) + mark_w + space::S4 * 2.0,
             crate::ui::control_h(ui),
         );
         let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-
-        // Top-rounded only: the bottom edge runs into the content below, which is
-        // what makes a tab read as a tab rather than a pill.
-        let rounding = egui::Rounding {
-            nw: radius::SM,
-            ne: radius::SM,
-            sw: 0.0,
-            se: 0.0,
-        };
-        let fill = if active {
-            Some(color::surface_hi())
-        } else if resp.hovered() {
-            Some(color::surface())
-        } else {
-            None
-        };
-        if let Some(fill) = fill {
-            ui.painter().rect_filled(rect, rounding, fill);
-        }
-        // The active tab is underlined in the accent, the way a selected browser
-        // tab is marked — colour, not just fill, so it's legible at a glance.
-        if active {
-            let y = rect.bottom() - 1.0;
-            ui.painter().line_segment(
-                [
-                    egui::pos2(rect.left() + space::S2, y),
-                    egui::pos2(rect.right() - space::S2, y),
-                ],
-                egui::Stroke::new(2.0, color::accent()),
-            );
-        }
+        let ink = tab_chrome(ui, rect, &resp, active);
         let text_pos = rect.center() - galley.size() * 0.5 + egui::vec2(mark_w * 0.5, 0.0);
-        // Hover lifts an inactive label toward full contrast, so the tab answers
-        // the pointer before it's clicked.
-        let ink = if active || resp.hovered() {
-            color::LABEL
-        } else {
-            color::LABEL_2
-        };
         if let Some(list) = mark {
             let c = egui::pos2(
                 text_pos.x - space::S2 - 2.0 - crate::ui::icon::SHELF_R,
@@ -199,7 +232,7 @@ fn vinyl_tabs(ui: &mut egui::Ui, current: VinylTab) -> Option<VinylTab> {
     }
     if tab(
         ui,
-        "Collection",
+        LABELS[0],
         current == VinylTab::Shelf(VinylList::Collection),
         "Records you own",
         Some(VinylList::Collection),
@@ -208,7 +241,7 @@ fn vinyl_tabs(ui: &mut egui::Ui, current: VinylTab) -> Option<VinylTab> {
     }
     if tab(
         ui,
-        "Wantlist",
+        LABELS[1],
         current == VinylTab::Shelf(VinylList::Wantlist),
         "Records you want but don't own yet",
         Some(VinylList::Wantlist),
@@ -219,7 +252,7 @@ fn vinyl_tabs(ui: &mut egui::Ui, current: VinylTab) -> Option<VinylTab> {
     // can be dug through offline.
     if tab(
         ui,
-        "Market",
+        LABELS[2],
         current == VinylTab::Sellers,
         "Dig through a Discogs shop's stock",
         None,
@@ -2044,19 +2077,41 @@ impl App {
         // frame gives it left, right and above, and the same gap is laid down
         // below before the hairline, so the row sits centred in its bar.
         let pad = crate::ui::tokens::space::S3;
+        // The gap between the tabs and the search field, and the narrowest
+        // the field gets.
+        const TAB_GAP: f32 = 10.0;
+        const FIELD_MIN_W: f32 = 200.0;
         // A row of controls around the search field: every button on it
         // takes the field's height (see `ui::control_row`).
         ui.horizontal(|ui| crate::ui::control_row(ui, |ui| {
             // Collection and wantlist are two shelves of the same kind, so they're
             // tabs: with a big collection the wantlist used to sit a full scroll
             // below, and neither shelf could be reached quickly from the other.
-            if let Some(tab) = vinyl_tabs(ui, self.vinyl_tab) {
+            // What the rest of the row cannot do without: the search field
+            // at its narrowest, its clear slot, and the right-hand group
+            // down to its glyphs. Short of that, the tabs give up their words.
+            use crate::ui::button::widest;
+            let stock_label = |s: &str| crate::ui::icon_text(named(icons::PACKAGE), s, crate::ui::tokens::font::body());
+            let gap = ui.spacing().item_spacing.x;
+            let discogs_w = |ui: &egui::Ui, label| if collection_url.is_some() { widest(ui, &[label]) + gap } else { 0.0 };
+            let view_toggle_w = widest(ui, &["⊞"]) + widest(ui, &["☰"]);
+            let sort_compact_w = widest(ui, &["⇅ ↑", "⇅ ↓"]);
+            let rest = TAB_GAP
+                + FIELD_MIN_W
+                + crate::ui::control_h(ui)
+                + widest(ui, &["↻"])
+                + discogs_w(ui, "↗")
+                + sort_compact_w
+                + view_toggle_w
+                + widest(ui, &[stock_label("999")])
+                + 5.0 * gap;
+            if let Some(tab) = vinyl_tabs(ui, self.vinyl_tab, rest) {
                 self.vinyl_tab = tab;
             }
             // Search sits right of the tabs: it's the fastest way through
             // a wall of covers, so it shouldn't be hiding out with the utility
             // buttons on the far right.
-            ui.add_space(10.0);
+            ui.add_space(TAB_GAP);
             let hint = if seller_mode && self.seller_all {
                 "Search all shops"
             } else if seller_mode {
@@ -2084,7 +2139,7 @@ impl App {
             // tab switch; a narrow window takes it out of the field (the
             // right-hand group keeps its room) and then out of the shop's
             // name, about 8 pt a letter past the filters and the text.
-            let field_w = (ui.available_width() - 340.0).clamp(200.0, 380.0);
+            let field_w = (ui.available_width() - 340.0).clamp(FIELD_MIN_W, 380.0);
             let name_chars = (((field_w - 170.0) / 8.0) as usize).clamp(6, 18);
             let shop_label = seller_mode.then(|| self.shop_segment_label(name_chars));
             let mut field = crate::ui::field::Field::singleline(&mut self.vinyl_filter)
@@ -2261,26 +2316,21 @@ impl App {
             // shows (the wantlist's, with room for a three-digit stock
             // count), so all three tabs flip at one width and a button
             // shared between tabs keeps its place across a switch.
-            use crate::ui::button::widest;
-            let stock_label = |s: &str| crate::ui::icon_text(named(icons::PACKAGE), s, crate::ui::tokens::font::body());
             let sort_labels: Vec<String> = [VinylSort::Added, VinylSort::Price, VinylSort::Artist]
                 .iter()
                 .flat_map(|o| ["↑", "↓"].map(|a| format!("⇅ {} {a}", o.label())))
                 .collect();
             let sort_full_w = widest(ui, &sort_labels.iter().map(String::as_str).collect::<Vec<_>>());
-            let gap = ui.spacing().item_spacing.x;
-            let discogs_w = |label| if collection_url.is_some() { widest(ui, &[label]) + gap } else { 0.0 };
             let need = widest(ui, &["↻ Refresh"])
-                + discogs_w("↗ Open in Discogs")
+                + discogs_w(ui, "↗ Open in Discogs")
                 + sort_full_w
-                + widest(ui, &["⊞"])
-                + widest(ui, &["☰"])
+                + view_toggle_w
                 + widest(ui, &[stock_label("In stock (999)")])
                 + 3.0 * gap;
             let compact = need > ui.available_width();
             // The sort button is as wide as its widest option, so picking
             // another field moves nothing beside it.
-            let sort_w = if compact { widest(ui, &["⇅ ↑", "⇅ ↓"]) } else { sort_full_w };
+            let sort_w = if compact { sort_compact_w } else { sort_full_w };
             // Sized for a three-digit count, so the count changing moves nothing.
             let stock_w = widest(ui, &[stock_label(if compact { "999" } else { "In stock (999)" })]);
             // Grid vs list: one layout choice for all three tabs. A wall of
@@ -2291,7 +2341,7 @@ impl App {
             // the shelf tabs put it, past the room they take.
             if seller_mode {
                 let shared = widest(ui, &[if compact { "↻" } else { "↻ Refresh" }])
-                    + discogs_w(if compact { "↗" } else { "↗ Open in Discogs" })
+                    + discogs_w(ui, if compact { "↗" } else { "↗ Open in Discogs" })
                     + sort_w
                     + 2.0 * gap;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
