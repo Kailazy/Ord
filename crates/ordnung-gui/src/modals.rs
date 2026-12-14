@@ -2370,44 +2370,25 @@ Everything already on it stays as it is."
         }
     }
 
-    /// "Take it off your wantlist?" prompt, shown when a record being added to
+    /// "Remove from wantlist?" prompt, shown when a record being added to
     /// the collection is still on the wantlist. Adding a copy on Discogs leaves
     /// the want in place, so a collected record would otherwise sit on both
-    /// shelves until the user noticed. Either answer adds the copy: "Keep
-    /// wanted" is the plain collect, "Remove from wantlist" is a move, which
-    /// takes the want off Discogs in the same edit.
+    /// shelves until the user noticed. Either answer adds the copy: "Keep"
+    /// is the plain collect, "Remove" is a move, which takes the want off
+    /// Discogs in the same edit. The close and Escape add nothing.
     pub(crate) fn draw_collect_wanted(&mut self, ctx: &egui::Context) {
         let Some(pending) = self.collect_wanted.clone() else {
             return;
         };
         let mut open = true;
         let mut choice: Option<VinylEdit> = None;
-        crate::ui::window::Window::new("Also remove from your wantlist?")
+        crate::ui::window::Window::new("Remove from wantlist?")
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.set_min_width(400.0);
                 ui.label(egui::RichText::new(&pending.label).strong());
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(
-                        "This record is on your wantlist. It's being added to your \
-                         collection either way; the want can come off at the same time \
-                         or stay put.",
-                    )
-                    .small()
-                    .weak(),
-                );
                 ui.add_space(12.0);
-                match choices(
-                    ui,
-                    &[
-                        Choice::cancel("Cancel"),
-                        Choice::plain("Keep wanted"),
-                        Choice::primary("Remove from wantlist"),
-                    ],
-                ) {
-                    Some(0) => self.collect_wanted = None,
-                    Some(1) => {
+                match choices(ui, &[Choice::plain("Keep"), Choice::primary("Remove")]) {
+                    Some(0) => {
                         choice = Some(VinylEdit::Collect {
                             release_id: pending.release_id,
                             label: pending.label.clone(),
