@@ -4871,9 +4871,9 @@ impl App {
         // bar, search box) carries an egui payload for the in-window targets:
         // sidebar playlists, playlist reorder, the Library tab for device
         // rows. It becomes an `NSDraggingSession` carrying the tracks' files
-        // the moment ⌥ is held or the pointer leaves the window: nothing
-        // in-app can take a drop outside, and ⌥ asks for the file drag right
-        // away. Sources set the payload once at drag start and it is cleared
+        // the moment ⌥ is held, the pointer leaves the window or another app
+        // comes to the front: nothing in-app can take a drop outside, and ⌥
+        // asks for the file drag right away. Sources set the payload once at drag start and it is cleared
         // here, so a gesture starts at most one session; AppKit then tracks
         // it to the drop on its own. Esc is egui's own: `DragAndDrop` drops
         // the payload. Polled via AppKit (`pointer_pos`) because egui's own
@@ -4885,12 +4885,15 @@ impl App {
             .map(|p| p.0.clone())
             .or_else(|| egui::DragAndDrop::payload::<crate::DraggedUsbTracks>(ctx).map(|p| p.0.clone()));
         if let Some(ids) = ids {
-            let (alt, down, esc) = ctx.input(|i| {
-                (i.modifiers.alt, i.pointer.primary_down(), i.key_pressed(egui::Key::Escape))
+            // Switching apps mid-drag (⌘Tab) asks for the file drag too: the
+            // other app may sit over this window, so the pointer never
+            // reads as outside.
+            let (alt, down, esc, away) = ctx.input(|i| {
+                (i.modifiers.alt, i.pointer.primary_down(), i.key_pressed(egui::Key::Escape), !i.focused)
             });
             let outside = macos_drag::pointer_pos(frame)
                 .is_some_and(|p| !ctx.screen_rect().expand(2.0).contains(p));
-            if down && !esc && (alt || outside) {
+            if down && !esc && (alt || outside || away) {
                 let paths = self.native_paths_for(&ids);
                 if !paths.is_empty() {
                     egui::DragAndDrop::clear_payload(ctx);
