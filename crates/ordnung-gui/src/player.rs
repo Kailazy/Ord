@@ -2142,6 +2142,25 @@ mod smooth_cache_tests {
 mod grid_tests {
     use super::*;
 
+    /// The deck clock takes one width whatever its digits, and a two-digit
+    /// minute count still fits the slot.
+    #[test]
+    fn deck_clock_holds_still_as_digits_change() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx);
+        let mut w = [0.0; 3];
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let font = crate::ui::tokens::font::strong(crate::ui::tokens::font::title().size);
+                for (w, text) in w.iter_mut().zip(["-5:49.3", "-5:11.1", "-88:88.8"]) {
+                    *w = crate::ui::tabular_text_right(ui.painter(), egui::pos2(300.0, 0.0), text, font.clone(), egui::Color32::WHITE);
+                }
+            });
+        });
+        assert!(w[0] > 0.0 && w[0] == w[1], "widths {w:?}");
+        assert!(w[2] <= CLOCK_W, "-88:88.8 is {} wide in a {CLOCK_W} pt slot", w[2]);
+    }
+
     #[test]
     fn beat_lines_spacing_downbeats_and_window() {
         // 120 BPM → 0.5 s/beat. First beat at 0.25 s, downbeat phase 1 (the 2nd
@@ -3558,10 +3577,11 @@ fn deck_clock(ui: &mut egui::Ui, at: f32, dur: f32) {
     };
     let left = (dur - at).max(0.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(CLOCK_W, 36.0), egui::Sense::hover());
-    ui.painter().text(
+    // Digit by digit in equal cells, so the readout holds still as it runs.
+    crate::ui::tabular_text_right(
+        ui.painter(),
         egui::pos2(rect.right(), rect.top()),
-        egui::Align2::RIGHT_TOP,
-        format!("-{}", tenths(left)),
+        &format!("-{}", tenths(left)),
         font::strong(font::title().size),
         if dur > 0.0 && left < 30.0 { color::ORANGE } else { color::LABEL },
     );

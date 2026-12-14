@@ -62,6 +62,32 @@ pub fn icon_text(glyph: &str, text: &str, font: egui::FontId) -> egui::WidgetTex
     icon_text_in(glyph, text, font, egui::Color32::PLACEHOLDER)
 }
 
+/// Paints `text` ending at `right_top` with every digit in a cell as wide as
+/// the widest one, and returns the width it took. The UI face's digits are
+/// proportional (a 1 is narrower than a 4), so a running clock set as plain
+/// right-aligned text shuffles sideways as its digits change.
+pub fn tabular_text_right(
+    painter: &egui::Painter,
+    right_top: egui::Pos2,
+    text: &str,
+    font: egui::FontId,
+    ink: egui::Color32,
+) -> f32 {
+    let (cell, glyphs): (f32, Vec<(char, f32)>) = painter.fonts(|f| {
+        (
+            ('0'..='9').map(|c| f.glyph_width(&font, c)).fold(0.0, f32::max),
+            text.chars().map(|c| (c, f.glyph_width(&font, c))).collect(),
+        )
+    });
+    let mut x = right_top.x;
+    for (c, w) in glyphs.into_iter().rev() {
+        let w = if c.is_ascii_digit() { cell } else { w };
+        x -= w;
+        painter.text(egui::pos2(x + w * 0.5, right_top.y), egui::Align2::CENTER_TOP, c, font.clone(), ink);
+    }
+    right_top.x - x
+}
+
 /// [`icon_text`] for the common case: a button or menu label at body
 /// size, the icon named as in [`phosphor_icons::app`].
 pub fn icon_label(name: &str, text: &str) -> egui::WidgetText {
