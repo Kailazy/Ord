@@ -9,6 +9,7 @@
 # get the 28 MB app bundle.
 #
 #   make prune           delete target/debug if it is over PRUNE_LIMIT_GB (default 50)
+#                        and any session build dir idle for a day
 #   make prune-install   install a launchd job that runs the prune daily at 04:00
 set -euo pipefail
 
@@ -43,6 +44,17 @@ PLIST
   echo "prune: installed $PLIST (daily 04:00, log $LOG)"
   exit 0
 fi
+
+# Every Claude session builds into its own cargo target under its scratchpad
+# and nothing removes it afterwards (one stranded dir reached 171 GB). Cargo
+# marks a target root with CACHEDIR.TAG; a root no build has written to for a
+# day belongs to no live session, and a session that returns pays one cold build.
+while IFS= read -r tag; do
+  dir="$(dirname "$tag")"
+  [[ -n "$(find "$dir" -maxdepth 3 -mmin -1440 -print -quit)" ]] && continue
+  echo "$(date '+%F %T') prune: session build dir $dir idle for a day, deleting"
+  rm -rf "$dir" || rm -rf "$dir"
+done < <(find "/private/tmp/claude-$(id -u)/s" -maxdepth 5 -name CACHEDIR.TAG 2>/dev/null)
 
 DEBUG="$REPO/target/debug"
 if [[ ! -d "$DEBUG" ]]; then

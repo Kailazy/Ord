@@ -30,7 +30,7 @@ promote: ## Promote the rolling dev build to prod as vX.Y.Z: it becomes releases
 	@gh workflow run promote.yml $(if $(V),-f version=$(V))
 	@echo "Promote started: gh run list --workflow=promote.yml --limit 1"
 
-prune: ## Delete target/debug when it exceeds PRUNE_LIMIT_GB (default 50); release build is kept
+prune: ## Delete target/debug over PRUNE_LIMIT_GB (default 50) and session build dirs idle for a day; release build is kept
 	@bash tools/prune-target.sh
 
 prune-install: ## Install a launchd job that runs `make prune` daily at 04:00
