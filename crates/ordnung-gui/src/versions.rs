@@ -543,14 +543,17 @@ fn versions_for(
     let cat = Catalog::open(db).ok();
     let master_id = match cached_master {
         Some(m) => Some(m),
+        // Asked afresh even when the release is cached: Discogs only files a
+        // master once a second pressing exists, so a release cached as a
+        // one-off gains one the day its repress is added.
         None => {
-            let fetch = || client.fetch_release(&id);
-            match &cat {
-                Some(cat) => cat.release_cached_or(&id, fetch),
-                None => fetch(),
+            let detail = client
+                .fetch_release(&id)
+                .map_err(|e| format!("Couldn't reach Discogs: {e}"))?;
+            if let Some(cat) = &cat {
+                let _ = cat.cache_release(&detail);
             }
-            .map_err(|e| format!("Couldn't reach Discogs: {e}"))?
-            .master_id
+            detail.master_id
         }
     };
     // No master means Discogs files this release on its own — a one-off with no
