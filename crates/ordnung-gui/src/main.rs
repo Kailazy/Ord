@@ -280,6 +280,22 @@ impl TrackRow {
         }
     }
 
+    /// The cell text of `col` where its style `st` words the value its own
+    /// way: BPM at another precision, Added as the day. `None` for the stock
+    /// wording.
+    fn reworded(&self, col: TableColumn, st: &config::ColumnStyle) -> Option<String> {
+        match col {
+            TableColumn::Bpm => {
+                let places = usize::from(st.decimals?);
+                self.bpm.parse::<f32>().ok().map(|v| format!("{v:.places$}"))
+            }
+            TableColumn::Added if st.exact_date && self.added_at > 0 => {
+                Some(crate::tracklists::fmt_day(self.added_at))
+            }
+            _ => None,
+        }
+    }
+
     /// The text the per-column filter matches against for `col` — the same value
     /// the cell shows. Returns `""` for columns without filterable text (Cover),
     /// and the chip label for the Quality column (so e.g. "lossy" matches).
@@ -2233,9 +2249,10 @@ struct App {
     /// build to also clear egui_extras' own stored widths (which otherwise
     /// override the freshly-cleared defaults until a rebuild).
     reset_column_widths: bool,
-    /// When `Some`, the column reorder popup is open, anchored at this screen
-    /// position (where the header was right-clicked).
-    column_menu: Option<egui::Pos2>,
+    /// When `Some`, the Columns popup is open, anchored at this screen
+    /// position (where the header was right-clicked), with this column picked
+    /// in its style pane.
+    column_menu: Option<(egui::Pos2, TableColumn)>,
     /// Per-column "filter by this column's values" text, keyed by column. Set
     /// from the popup opened by double-clicking a header; an absent or empty
     /// entry means that column isn't filtering. Applied in-memory over the

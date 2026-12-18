@@ -165,7 +165,9 @@ impl App {
                 // several values OR together (e.g. the Quality column's "~320?,
                 // lossy" to show every likely-transcoded copy in one filter).
                 needles.iter().all(|(col, n)| {
-                    let hay = r.filter_text(*col).to_lowercase();
+                    // What the cell shows, which a restyled column rewords.
+                    let reworded = self.config.column_styles.get(col.key()).and_then(|st| r.reworded(*col, st));
+                    let hay = reworded.as_deref().unwrap_or_else(|| r.filter_text(*col)).to_lowercase();
                     // Fully-quoted needle: exact whole-cell match, no comma
                     // splitting (so an album title containing a comma stays one
                     // needle rather than OR-ing its halves).
@@ -322,12 +324,17 @@ impl App {
         let _ = self.config.save();
     }
 
-    /// The column reorder popup, opened by right-clicking any table header. Lists
-    /// every column (in current order); drag the ⠿ handle to reorder and toggle
-    /// the checkbox to show/hide. Changes persist immediately. Closed via its X,
-    /// Escape, or "Reset to default".
+    /// The Columns popup, opened by right-clicking any table header. On the
+    /// left every column in its current order: drag the ⠿ handle to reorder,
+    /// toggle the checkbox to show or hide, click the name to pick the column.
+    /// On the right the picked column's look (the right-clicked one to start
+    /// with), its row in the list filled to meet the pane. Changes persist
+    /// immediately. Closed via its X or Escape.
     pub(crate) fn show_column_menu(&mut self, ctx: &egui::Context) {
-        let Some(pos) = self.column_menu else { return };
+        let Some((pos, mut sel)) = self.column_menu else { return };
+        let mut styles = self.config.column_styles.clone();
+        let mut wave_mode = self.config.waveform_color_mode;
+        let mut restyled = false;
         // Work on clones so the window closure can borrow these freely; write back
         // to `self` (and persist) only if something actually changed.
         let mut order = self.column_order.clone();
@@ -345,30 +352,15 @@ impl App {
             .at(egui::Align2::LEFT_TOP, pos)
             .auto_sized()
             .show(ctx, |ui| {
-                // Fixed content width: the list is short labels, and the header /
-                // footer below should not stretch the window.
+                use crate::ui::tokens::{color, font, radius, space};
+                // The list and the pane touch, so the picked row's fill runs
+                // into the pane; each side puts the spacing back for itself.
+                let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 0.0);
+                ui.horizontal_top(|ui| {
+                let list = ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
                 ui.set_width(170.0);
-
-                // Custom header (the native title bar is disabled so the popup
-                // reads as one card): title left, frameless close button right,
-                // then a one-line hint.
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("Columns").font(crate::ui::tokens::font::strong(
-                            crate::ui::tokens::font::headline().size,
-                        )),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if crate::ui::icon::close_button(ui, "Close") {
-                            open = false;
-                        }
-                    });
-                });
-                ui.label(
-                    egui::RichText::new("Drag to reorder · toggle to show")
-                        .weak()
-                        .small(),
-                );
+                ui.label(egui::RichText::new("Columns").font(font::strong(font::headline().size)));
                 ui.add_space(8.0);
 
                 let visible_count = order.iter().filter(|c| !hidden.contains(c)).count();
@@ -439,6 +431,7 @@ impl App {
                         // instead of toggling visibility.
                         let row = ui.horizontal(|ui| {
                             ui.set_min_height(row_h);
+                            ui.add_space(space::S2);
                             let src_id = egui::Id::new(("col_reorder_item", col));
                             ui.dnd_drag_source(src_id, idx, |ui| {
                                 let handle = ui.label(egui::RichText::new("⠿").weak());
@@ -462,7 +455,7 @@ impl App {
                             // this menu.
                             let enabled = !vis || visible_count > 1;
                             if ui
-                                .add_enabled(enabled, egui::Checkbox::new(&mut vis, col.menu_label()))
+                                .add_enabled(enabled, egui::Checkbox::without_text(&mut vis))
                                 .changed()
                             {
                                 if vis {
@@ -472,6 +465,35 @@ impl App {
                                 }
                                 changed = true;
                             }
+                            // The rest of the row names the column and picks
+                            // it for the pane; a restyled column shows a
+                            // sample of its look at the row's end.
+                            let (name, resp) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), row_h),
+                                egui::Sense::click(),
+                            );
+                            let body = font::body().size;
+                            ui.painter().text(
+                                name.left_center(),
+                                egui::Align2::LEFT_CENTER,
+                                col.menu_label(),
+                                if col == sel { font::strong(body) } else { font::body() },
+                                if vis { color::LABEL } else { color::LABEL_3 },
+                            );
+                            if let Some(st) = styles.get(col.key()).filter(|_| col != TableColumn::Cover) {
+                                let mut sample = st.font();
+                                sample.size = sample.size.min(body);
+                                ui.painter().text(
+                                    name.right_center() - egui::vec2(space::S3, 0.0),
+                                    egui::Align2::RIGHT_CENTER,
+                                    "Aa",
+                                    sample,
+                                    st.ink().unwrap_or(color::LABEL),
+                                );
+                            }
+                            if resp.clicked() {
+                                sel = col;
+                            }
                         });
                         // The hover highlight spans the whole content width, not
                         // just the widgets, so the row reads as one target.
@@ -479,13 +501,17 @@ impl App {
                             ui.max_rect().x_range(),
                             row.response.rect.y_range(),
                         )
-                        .expand2(egui::vec2(4.0, 1.0));
-                        if dragging.is_none() && ui.rect_contains_pointer(full) {
+                        .expand2(egui::vec2(0.0, 1.0));
+                        if col == sel {
+                            // The pane's own fill, square where it meets it.
+                            let rounding = egui::Rounding { nw: radius::SM, sw: radius::SM, ne: 0.0, se: 0.0 };
+                            ui.painter().set(bg, egui::Shape::rect_filled(full, rounding, color::surface_hi()));
+                        } else if dragging.is_none() && ui.rect_contains_pointer(full) {
                             ui.painter().set(
                                 bg,
                                 egui::Shape::rect_filled(
-                                    full,
-                                    egui::Rounding::same(crate::ui::tokens::radius::SM),
+                                    full.with_max_x(full.right() - space::S2),
+                                    egui::Rounding::same(radius::SM),
                                     ui.visuals().widgets.hovered.weak_bg_fill,
                                 ),
                             );
@@ -534,22 +560,51 @@ impl App {
                 });
 
                 ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(2.0);
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 24.0],
-                        egui::Button::new(egui::RichText::new("Reset to default").small()),
-                    )
-                    .clicked()
-                {
+                if crate::ui::button::button(ui, "Reset to default").clicked() {
                     reset = true;
                 }
+                });
+                egui::Frame::none()
+                    .fill(color::surface_hi())
+                    .rounding(egui::Rounding { nw: 0.0, sw: 0.0, ne: radius::SM, se: radius::SM })
+                    .inner_margin(space::S4)
+                    .show(ui, |ui| ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        ui.set_width(STYLE_PANE_W);
+                        ui.set_min_height(list.response.rect.height() - 2.0 * space::S4);
+                        let had = styles.get(sel.key()).cloned();
+                        let mut st = had.clone().unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(sel.menu_label()).font(font::strong(font::headline().size)));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if crate::ui::icon::close_button(ui, "Close") {
+                                    open = false;
+                                }
+                                if crate::ui::button::button_enabled(ui, had.is_some(), "Reset").clicked() {
+                                    st = Default::default();
+                                }
+                            });
+                        });
+                        ui.add_space(space::S2);
+                        column_style_ui(ui, sel, &mut st, &mut wave_mode);
+                        // The stock look is no entry at all.
+                        let now = (st != Default::default()).then_some(st);
+                        if now != had {
+                            match now {
+                                Some(st) => styles.insert(sel.key().to_string(), st),
+                                None => styles.remove(sel.key()),
+                            };
+                            restyled = true;
+                        }
+                    }));
+                });
             });
 
         if reset {
             order = TableColumn::DEFAULT_ORDER.to_vec();
             hidden.clear();
+            styles.clear();
+            restyled = true;
             changed = true;
             // Also drop any saved widths so reset restores the default sizing;
             // the table clears egui_extras' live state next frame so the change
@@ -564,9 +619,12 @@ impl App {
             self.hidden_columns = hidden;
             self.save_column_layout();
         }
-        if !open || !stays {
-            self.column_menu = None;
+        if restyled || wave_mode != self.config.waveform_color_mode {
+            self.config.column_styles = styles;
+            self.config.waveform_color_mode = wave_mode;
+            self.save_config();
         }
+        self.column_menu = (open && stays).then_some((pos, sel));
     }
 
     /// The Key filter's harmonic preset for the current song — the playing
@@ -995,7 +1053,14 @@ impl App {
         let filtered_cols: HashSet<TableColumn> = self.col_filters.keys().copied().collect();
         // Set when a header is right-clicked: the screen position to anchor the
         // column reorder popup. Applied to `self.column_menu` after the table.
-        let mut open_col_menu: Option<egui::Pos2> = None;
+        let mut open_col_menu: Option<(egui::Pos2, TableColumn)> = None;
+        // Each restyled column's look, keyed for the header and cell closures.
+        let col_styles: HashMap<TableColumn, config::ColumnStyle> = self
+            .config
+            .column_styles
+            .iter()
+            .filter_map(|(k, st)| TableColumn::from_key(k).map(|c| (c, st.clone())))
+            .collect();
         // Set when a header is double-clicked: the column to filter and the screen
         // position to anchor its search bar. Applied to `self.col_filter_open`.
         let mut open_col_filter: Option<(TableColumn, egui::Pos2)> = None;
@@ -1421,8 +1486,19 @@ impl App {
                                                 true,
                                             );
                                             let y = cell.center().y - title.size().y / 2.0;
+                                            // The title sits where the column's text does.
+                                            let free = cell.width() - marks.size().x - title.size().x;
+                                            let x = cell.left()
+                                                + match col_styles.get(&col).map(|st| st.align) {
+                                                    Some(config::ColumnAlign::Center) => free / 2.0,
+                                                    // Flush like its cells, short of the marks.
+                                                    Some(config::ColumnAlign::Right) if marks.size().x > 0.0 => free - inset,
+                                                    Some(config::ColumnAlign::Right) => free,
+                                                    _ => 0.0,
+                                                }
+                                                .max(0.0);
                                             ui.painter().galley(
-                                                egui::pos2(cell.left(), y),
+                                                egui::pos2(x, y),
                                                 title,
                                                 ink,
                                             );
@@ -1471,11 +1547,12 @@ impl App {
                                     resp
                                 };
                                 if resp.secondary_clicked() {
-                                    open_col_menu = Some(
+                                    open_col_menu = Some((
                                         ui.ctx()
                                             .pointer_interact_pos()
                                             .unwrap_or_else(|| resp.rect.left_bottom()),
-                                    );
+                                        col,
+                                    ));
                                 }
                             });
                         }
@@ -1590,6 +1667,11 @@ impl App {
                                                 |ui| match tex {
                                                     Some(handle) => ui.add(
                                                         egui::Image::new(&handle)
+                                                            .rounding(if col_styles.get(&col).is_some_and(|st| st.round_cover) {
+                                                                crate::ui::tokens::radius::XS
+                                                            } else {
+                                                                0.0
+                                                            })
                                                             .fit_to_exact_size(egui::vec2(
                                                                 COVER_PX, COVER_PX,
                                                             ))
@@ -1784,6 +1866,13 @@ impl App {
                                     TableColumn::Added => &r.added,
                                     _ => "",
                                 };
+                                let style = col_styles.get(&col);
+                                // A restyled BPM or Added column words its value its own way.
+                                let reworded = style.and_then(|st| r.reworded(col, st));
+                                let text = reworded.as_deref().unwrap_or(text);
+                                let cell_font = |ui: &egui::Ui| {
+                                    style.map_or_else(|| egui::TextStyle::Body.resolve(ui.style()), |st| st.font())
+                                };
                                 row.col(|ui| {
                                     // The Key column's text takes its Camelot colour so
                                     // harmonically-related keys read at a glance; while
@@ -1797,6 +1886,8 @@ impl App {
                                                 let bg = crate::ui::tokens::color::GREEN;
                                                 ui.painter().rect_filled(rect, 0.0, bg);
                                                 chip_text_color(bg)
+                                            } else if let Some(st) = style.filter(|st| st.plain_key) {
+                                                st.ink().unwrap_or(crate::ui::tokens::color::LABEL)
                                             } else {
                                                 camelot_color(cam)
                                             };
@@ -1804,7 +1895,7 @@ impl App {
                                                 rect.center(),
                                                 egui::Align2::CENTER_CENTER,
                                                 text,
-                                                egui::TextStyle::Body.resolve(ui.style()),
+                                                cell_font(ui),
                                                 fg,
                                             );
                                             // A vinyl match was computed through a
@@ -1844,7 +1935,7 @@ impl App {
                                                 rect.center(),
                                                 egui::Align2::CENTER_CENTER,
                                                 label,
-                                                egui::TextStyle::Body.resolve(ui.style()),
+                                                cell_font(ui),
                                                 fg,
                                             );
                                         } else {
@@ -1889,7 +1980,7 @@ impl App {
                                             );
                                         }
                                     } else {
-                                        ui.add(egui::Label::new(text));
+                                        styled_label(ui, text, style);
                                     }
                                     // …then sense the *entire* cell rect, not just the
                                     // glyphs. Grabbing anywhere in the cell — including the
@@ -2662,8 +2753,8 @@ impl App {
         }
 
         // A right-clicked header opens (or re-anchors) the column reorder popup.
-        if let Some(pos) = open_col_menu {
-            self.column_menu = Some(pos);
+        if open_col_menu.is_some() {
+            self.column_menu = open_col_menu;
         }
         self.show_column_menu(&ctx_clone);
 
@@ -2996,6 +3087,148 @@ fn discogs_release_item(ui: &mut egui::Ui, total: usize, matched: usize) -> bool
     refresh
         .on_hover_note("Re-pick the Discogs release for this track")
         .clicked()
+}
+
+/// The style pane's inner width: the label column and the widest choice.
+const STYLE_PANE_W: f32 = 270.0;
+const STYLE_LABEL_W: f32 = 84.0;
+
+/// A choice's name at the head of its row in the style pane.
+fn style_label(ui: &mut egui::Ui, label: &str) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(STYLE_LABEL_W, crate::ui::control_h(ui)),
+        egui::Sense::hover(),
+    );
+    ui.painter().text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        label,
+        crate::ui::tokens::font::body(),
+        crate::ui::tokens::color::LABEL_2,
+    );
+}
+
+/// One labelled choice in the style pane; the option clicked, if any.
+fn style_choice(ui: &mut egui::Ui, label: &str, options: &[&str], current: usize) -> Option<usize> {
+    let segs: Vec<_> = options
+        .iter()
+        .map(|label| crate::ui::button::Segment { icon: "", label, tip: "" })
+        .collect();
+    crate::ui::control_row(ui, |ui| {
+        ui.horizontal(|ui| {
+            style_label(ui, label);
+            crate::ui::button::segmented(ui, Some(current), &segs)
+        })
+        .inner
+    })
+}
+
+/// The choices that restyle column `col`, edited in place. A text column
+/// takes a weight, a size, a place in its cell and an ink; some columns have
+/// a choice of their own, and the cover and the waveform have only that.
+/// The waveform's shading is the app-wide `wave_mode`, not the column's.
+fn column_style_ui(
+    ui: &mut egui::Ui,
+    col: TableColumn,
+    st: &mut config::ColumnStyle,
+    wave_mode: &mut config::WaveformColorMode,
+) {
+    use config::{ColumnAlign, WaveformColorMode};
+    let text = !matches!(col, TableColumn::Cover | TableColumn::Waveform);
+    // Key and Quality fill their cell and sit centred in it.
+    let block = matches!(col, TableColumn::Key | TableColumn::Quality);
+    if text {
+        if let Some(i) = style_choice(ui, "Weight", &["Regular", "Bold"], usize::from(st.bold)) {
+            st.bold = i == 1;
+        }
+        if let Some(i) = style_choice(ui, "Size", &["S", "M", "L"], (st.size.clamp(-1, 1) + 1) as usize) {
+            st.size = i as i8 - 1;
+        }
+    }
+    if text && !block {
+        const ALIGNS: [ColumnAlign; 3] = [ColumnAlign::Left, ColumnAlign::Center, ColumnAlign::Right];
+        let at = ALIGNS.iter().position(|a| *a == st.align).unwrap_or(0);
+        if let Some(i) = style_choice(ui, "Align", &["Left", "Center", "Right"], at) {
+            st.align = ALIGNS[i];
+        }
+    }
+    match col {
+        TableColumn::Bpm => {
+            let at = usize::from(st.decimals.unwrap_or(2).min(2));
+            if let Some(i) = style_choice(ui, "Decimals", &["0", "1", "2"], at) {
+                st.decimals = (i != 2).then_some(i as u8);
+            }
+        }
+        TableColumn::Key => {
+            if let Some(i) = style_choice(ui, "Key colors", &["On", "Off"], usize::from(st.plain_key)) {
+                st.plain_key = i == 1;
+                // The ink only shows with the key colours off.
+                if !st.plain_key {
+                    st.color.clear();
+                }
+            }
+        }
+        TableColumn::Added => {
+            if let Some(i) = style_choice(ui, "Shows", &["Age", "Date"], usize::from(st.exact_date)) {
+                st.exact_date = i == 1;
+            }
+        }
+        TableColumn::Cover => {
+            if let Some(i) = style_choice(ui, "Corners", &["Square", "Round"], usize::from(st.round_cover)) {
+                st.round_cover = i == 1;
+            }
+        }
+        TableColumn::Waveform => {
+            let at = usize::from(*wave_mode == WaveformColorMode::Spectrum);
+            if let Some(i) = style_choice(ui, "Shading", &["Energy", "Frequency"], at) {
+                *wave_mode = [WaveformColorMode::Energy, WaveformColorMode::Spectrum][i];
+            }
+        }
+        _ => {}
+    }
+    // An ink, where the cell's colour is not already its meaning.
+    if text && col != TableColumn::Quality && (col != TableColumn::Key || st.plain_key) {
+        ui.horizontal_top(|ui| {
+            style_label(ui, "Color");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                let stock = crate::ui::tokens::color::LABEL;
+                if crate::ui::swatch::swatch(ui, Some(stock), "Primary", st.color.is_empty()).clicked() {
+                    st.color.clear();
+                }
+                for (name, ink) in config::ColumnStyle::inks() {
+                    let chosen = st.color.eq_ignore_ascii_case(name);
+                    if crate::ui::swatch::swatch(ui, Some(ink), name, chosen).clicked() {
+                        st.color = name.to_ascii_lowercase();
+                    }
+                }
+            });
+        });
+    }
+}
+
+/// A plain text cell in its column's `style`, or the stock label without one.
+fn styled_label(ui: &mut egui::Ui, text: &str, style: Option<&config::ColumnStyle>) {
+    let Some(st) = style else {
+        ui.add(egui::Label::new(text));
+        return;
+    };
+    let mut rich = egui::RichText::new(text).font(st.font());
+    if let Some(ink) = st.ink() {
+        rich = rich.color(ink);
+    }
+    let label = egui::Label::new(rich);
+    match st.align {
+        config::ColumnAlign::Left => {
+            ui.add(label);
+        }
+        config::ColumnAlign::Center => {
+            ui.centered_and_justified(|ui| ui.add(label));
+        }
+        config::ColumnAlign::Right => {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.add(label));
+        }
+    }
 }
 
 /// Render a track's `added_at` (unix seconds) as a short relative age against

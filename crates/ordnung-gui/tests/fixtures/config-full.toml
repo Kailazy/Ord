@@ -166,6 +166,16 @@ density = "dense"
 artist = 180.5
 title = 240.0
 
+[column_styles.bpm]
+bold = true
+size = 0
+align = "left"
+color = "orange"
+decimals = 0
+plain_key = false
+exact_date = false
+round_cover = false
+
 [vinyl_filters]
 genres = [
     "Electronic",

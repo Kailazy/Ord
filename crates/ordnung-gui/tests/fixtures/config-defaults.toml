@@ -114,6 +114,8 @@ density = "regular"
 
 [column_widths]
 
+[column_styles]
+
 [vinyl_filters]
 genres = []
 tags_any = false

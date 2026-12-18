@@ -75,6 +75,9 @@ pub struct Config {
     /// whose id shifts when the surrounding UI changes. Missing keys fall back to
     /// the per-column default width. A `BTreeMap` so the saved TOML is stable.
     pub column_widths: BTreeMap<String, f32>,
+    /// How each track-table column draws its cells, keyed by stable column
+    /// key. Only columns the user restyled have an entry.
+    pub column_styles: BTreeMap<String, ColumnStyle>,
     /// Sort applied to the track table on launch, as a stable column key (see
     /// `TableColumn::key`). Empty (the default) means "natural order" — catalog
     /// or playlist order, the prior behavior. Unknown or unsortable keys also
@@ -721,6 +724,65 @@ impl ExportComment {
     }
 }
 
+/// Where a column's text sits in its cell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColumnAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// How one track-table column draws its cells, set from the Columns popup.
+/// The default is the stock look, and is never saved.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColumnStyle {
+    /// Semibold. The only other weight the app ships.
+    pub bold: bool,
+    /// Text size as a step from the body size: -1 small, 0, 1 large.
+    pub size: i8,
+    pub align: ColumnAlign,
+    /// The ink by name, one of [`ColumnStyle::inks`]; empty is the row's own.
+    pub color: String,
+    /// BPM: decimals shown, `None` for the stock two.
+    pub decimals: Option<u8>,
+    /// Key: one ink for every key instead of its Camelot colour.
+    pub plain_key: bool,
+    /// Added: the day itself instead of an age.
+    pub exact_date: bool,
+    /// Cover: rounded corners.
+    pub round_cover: bool,
+}
+
+impl ColumnStyle {
+    /// The inks a column can take, in picker order: the label ramp, then
+    /// the playlist palette.
+    pub fn inks() -> impl Iterator<Item = (&'static str, eframe::egui::Color32)> {
+        use crate::ui::tokens::color;
+        [("Secondary", color::LABEL_2), ("Faint", color::LABEL_3)]
+            .into_iter()
+            .chain(color::TAG_PALETTE.iter().copied())
+    }
+
+    /// The chosen ink, `None` for the row's own.
+    pub fn ink(&self) -> Option<eframe::egui::Color32> {
+        Self::inks().find(|(name, _)| name.eq_ignore_ascii_case(&self.color)).map(|(_, c)| c)
+    }
+
+    /// The font the column's text is set in.
+    pub fn font(&self) -> eframe::egui::FontId {
+        use crate::ui::tokens::font;
+        let size = font::body().size + 2.0 * f32::from(self.size.clamp(-1, 1));
+        if self.bold {
+            font::strong(size)
+        } else {
+            eframe::egui::FontId::proportional(size)
+        }
+    }
+}
+
 /// How the player waveform is colored. Parsed from `Config::waveform_color_mode`;
 /// presentation policy, so it lives in the GUI boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -747,6 +809,7 @@ impl Default for Config {
             column_order: Vec::new(),
             hidden_columns: Vec::new(),
             column_widths: BTreeMap::new(),
+            column_styles: BTreeMap::new(),
             default_sort: String::new(),
             default_sort_ascending: true,
             vinyl_sort: crate::views::VinylSort::Added,
@@ -1196,6 +1259,12 @@ mod tests {
             column_widths: [("artist".to_string(), 180.5), ("title".to_string(), 240.0)]
                 .into_iter()
                 .collect(),
+            column_styles: [(
+                "bpm".to_string(),
+                ColumnStyle { bold: true, color: "orange".into(), decimals: Some(0), ..Default::default() },
+            )]
+            .into_iter()
+            .collect(),
             default_sort: "bpm".into(),
             default_sort_ascending: false,
             vinyl_sort: VinylSort::Price,
