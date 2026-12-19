@@ -80,6 +80,39 @@ so the cache can invalidate correctly.
   Before reporting a UI change done, look at the row: three neighbouring
   controls at three heights is a bug.
 
+## UI layout is calculated
+
+Every surface is laid out on a grid that can be stated in numbers, never
+placed by eye. Kai set this rule on 2026-12-19, after the first Columns
+style pane shipped with ragged controls, two title lines and three corner
+radii.
+
+- **Shared edges.** Things stacked in a column share a left edge, and
+  controls stacked in a column share a right edge too: a stack of segmented
+  controls, fields and swatch rows is one width
+  (`ui::button::segmented_fill`, `ui::swatch::swatch_rows`), never each its
+  own text's width. Titles of panes that sit side by side are on one line,
+  and so are the buttons that close those panes out at the bottom.
+- **Derived numbers.** Widths, insets and steps come from `ui/tokens.rs`
+  and from each other, and the code says how (a pane's width is its label
+  column plus its control column), not a measured literal. Align by ink,
+  not by cell: a dot in a padded cell lines up on the dot's edge.
+- **Radii match or are concentric.** A nested shape's radius is its
+  parent's minus the padding between them (window `LG` 14 less the 10 pt
+  margin is `XS` 4), or the same token its siblings use. A third value
+  needs its reason in a comment.
+- **Space with foresight.** Size a pane for its largest state (longest
+  label, most rows) so it does not change size between states, and put the
+  room that leaves to work (pin the actions to the bottom line) instead of
+  leaving a ragged gap.
+- **Readable.** Text that names a function is `LABEL` or `LABEL_2`;
+  `LABEL_3` and `LABEL_4` are for decoration and disabled states. Check
+  each label against the surface it actually sits on (4.5:1 for text), and
+  never let a state ride on colour alone.
+- **Check the lines.** Before a GUI change is done, screenshot it and trace
+  every left edge, right edge, title line and bottom line. One that almost
+  lines up is a bug.
+
 ## Where does my change go? (quick guide)
 
 - New metadata field → `model` + `catalog` schema + `tag` read/write.

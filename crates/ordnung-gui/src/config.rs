@@ -761,9 +761,7 @@ impl ColumnStyle {
     /// the playlist palette.
     pub fn inks() -> impl Iterator<Item = (&'static str, eframe::egui::Color32)> {
         use crate::ui::tokens::color;
-        [("Secondary", color::LABEL_2), ("Faint", color::LABEL_3)]
-            .into_iter()
-            .chain(color::TAG_PALETTE.iter().copied())
+        [("Secondary", color::LABEL_2)].into_iter().chain(color::TAG_PALETTE.iter().copied())
     }
 
     /// The chosen ink, `None` for the row's own.

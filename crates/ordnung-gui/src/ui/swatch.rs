@@ -35,6 +35,30 @@ pub fn swatch(ui: &mut egui::Ui, fill: Option<egui::Color32>, name: &str, chosen
         .on_hover_note(name)
 }
 
+/// Swatches `(fill, name, chosen)` in rows of `per_row` across `width`,
+/// spread so the first dot's edge sits on the left edge and the last dot's
+/// on the right: under a column of controls `width` wide, the dots line up
+/// with them. Hands back the index of the swatch clicked, if any.
+pub fn swatch_rows(ui: &mut egui::Ui, width: f32, per_row: usize, items: &[(egui::Color32, &str, bool)]) -> Option<usize> {
+    let r = D * 0.36;
+    let step = (width - 2.0 * r) / (per_row.max(2) - 1) as f32;
+    let rows = items.len().div_ceil(per_row);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, rows as f32 * D), egui::Sense::hover());
+    let mut clicked = None;
+    for (i, (fill, name, chosen)) in items.iter().enumerate() {
+        let c = egui::pos2(
+            rect.left() + r + (i % per_row) as f32 * step,
+            rect.top() + D * (0.5 + (i / per_row) as f32),
+        );
+        let cell = egui::Rect::from_center_size(c, egui::Vec2::splat(D));
+        let mut at = ui.new_child(egui::UiBuilder::new().id_salt(i).max_rect(cell));
+        if swatch(&mut at, Some(*fill), name, *chosen).clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
 /// The swatch that keeps a colour: an empty ring with a plus, at the end
 /// of a row of presets. `name` is the hover note.
 pub fn swatch_add(ui: &mut egui::Ui, name: &str) -> egui::Response {

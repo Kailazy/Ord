@@ -49,6 +49,9 @@ list can be flicked through in Play.
   pinned and visible in the scale row.
 - The component library: `ui::button`, `chip`, `window`, `menu`,
   `control_row` heights, tokens from `ui/tokens.rs`, Phosphor icons.
+- A stated grid (see "UI layout is calculated" in the `ordnung-architecture`
+  skill): shared left and right edges, one title line and one bottom line
+  across side-by-side panes, concentric radii, readable label inks.
 - Copy rules: no explanatory captions under headers or buttons, a label is
   the explanation; sentence case; no em dashes; terse tooltips; never the
   word "rekordbox"; the product is Ord. Keep it simple: no counters or

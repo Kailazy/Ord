@@ -188,9 +188,22 @@ pub fn segmented_width(ui: &egui::Ui, segments: &[Segment]) -> f32 {
 /// and each segment carries its own hover note. Hands back the index of
 /// the segment clicked this frame, if any; the caller owns the choice.
 pub fn segmented(ui: &mut egui::Ui, selected: Option<usize>, segments: &[Segment]) -> Option<usize> {
+    segmented_sized(ui, selected, segments, None)
+}
+
+/// A [`segmented`] button exactly `width` wide, its segments equal: for a
+/// column of choices, which share both edges whatever their words.
+pub fn segmented_fill(ui: &mut egui::Ui, selected: Option<usize>, segments: &[Segment], width: f32) -> Option<usize> {
+    segmented_sized(ui, selected, segments, Some(width))
+}
+
+fn segmented_sized(ui: &mut egui::Ui, selected: Option<usize>, segments: &[Segment], fill: Option<f32>) -> Option<usize> {
     let pad = ui.spacing().button_padding;
     let galleys = segment_galleys(ui, segments);
-    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 2.0 * pad.x).collect();
+    let widths: Vec<f32> = match fill {
+        Some(w) => vec![w / segments.len() as f32; segments.len()],
+        None => galleys.iter().map(|g| g.size().x + 2.0 * pad.x).collect(),
+    };
     let h = ui.spacing().interact_size.y;
     let size = egui::vec2(widths.iter().sum(), h);
     let (rect, whole) = ui.allocate_exact_size(size, egui::Sense::hover());

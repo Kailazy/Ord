@@ -348,20 +348,37 @@ impl App {
             .id(egui::Id::new("column_reorder_popup"))
             .title_bar(false)
             .dismiss_on_escape(&mut stays)
-            .inner_margin(egui::Margin::symmetric(12.0, 10.0))
             .at(egui::Align2::LEFT_TOP, pos)
             .auto_sized()
             .show(ctx, |ui| {
                 use crate::ui::tokens::{color, font, radius, space};
                 // The list and the pane touch, so the picked row's fill runs
                 // into the pane; each side puts the spacing back for itself.
-                let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 0.0);
+                // The grid both sides are laid on: the same padding above the
+                // titles and under the buttons, one title line, one bottom
+                // line. Gaps are spelled out, so neither side's own spacing
+                // can move a line.
+                let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing, egui::Vec2::ZERO).x;
+                let title = |ui: &mut egui::Ui, text: &str, w: f32| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, COLUMNS_TITLE_H), egui::Sense::hover());
+                    let font = font::strong(font::headline().size);
+                    let text = crate::ui::text::truncated(ui, text, font, color::LABEL, w, true);
+                    ui.painter().galley(
+                        egui::pos2(rect.left(), rect.center().y - text.size().y / 2.0),
+                        text,
+                        color::LABEL,
+                    );
+                };
                 ui.horizontal_top(|ui| {
                 let list = ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
                 ui.set_width(170.0);
-                ui.label(egui::RichText::new("Columns").font(font::strong(font::headline().size)));
-                ui.add_space(8.0);
+                ui.add_space(COLUMNS_PAD);
+                ui.horizontal(|ui| {
+                    ui.add_space(COLUMNS_INSET);
+                    title(ui, "Columns", ui.available_width());
+                });
+                ui.add_space(space::S3);
+                ui.spacing_mut().item_spacing.x = gap;
 
                 let visible_count = order.iter().filter(|c| !hidden.contains(c)).count();
                 // Which row is mid-drag, if any (payload set by the ⠿ sources below).
@@ -431,7 +448,10 @@ impl App {
                         // instead of toggling visibility.
                         let row = ui.horizontal(|ui| {
                             ui.set_min_height(row_h);
-                            ui.add_space(space::S2);
+                            // The row's left edge is the title's and the button's.
+                            // Less the handle glyph's own 2 pt side bearing, so
+                            // its dots, not its box, sit on that edge.
+                            ui.add_space(COLUMNS_INSET - 2.0);
                             let src_id = egui::Id::new(("col_reorder_item", col));
                             ui.dnd_drag_source(src_id, idx, |ui| {
                                 let handle = ui.label(egui::RichText::new("⠿").weak());
@@ -478,7 +498,8 @@ impl App {
                                 egui::Align2::LEFT_CENTER,
                                 col.menu_label(),
                                 if col == sel { font::strong(body) } else { font::body() },
-                                if vis { color::LABEL } else { color::LABEL_3 },
+                                // A hidden column is still a function to read.
+                                if vis { color::LABEL } else { color::LABEL_2 },
                             );
                             if let Some(st) = styles.get(col.key()).filter(|_| col != TableColumn::Cover) {
                                 let mut sample = st.font();
@@ -504,14 +525,14 @@ impl App {
                         .expand2(egui::vec2(0.0, 1.0));
                         if col == sel {
                             // The pane's own fill, square where it meets it.
-                            let rounding = egui::Rounding { nw: radius::SM, sw: radius::SM, ne: 0.0, se: 0.0 };
-                            ui.painter().set(bg, egui::Shape::rect_filled(full, rounding, color::surface_hi()));
+                            let rounding = egui::Rounding { nw: radius::XS, sw: radius::XS, ne: 0.0, se: 0.0 };
+                            ui.painter().set(bg, egui::Shape::rect_filled(full, rounding, color::field()));
                         } else if dragging.is_none() && ui.rect_contains_pointer(full) {
                             ui.painter().set(
                                 bg,
                                 egui::Shape::rect_filled(
                                     full.with_max_x(full.right() - space::S2),
-                                    egui::Rounding::same(radius::SM),
+                                    egui::Rounding::same(radius::XS),
                                     ui.visuals().widgets.hovered.weak_bg_fill,
                                 ),
                             );
@@ -559,34 +580,44 @@ impl App {
                     }
                 });
 
-                ui.add_space(8.0);
-                if crate::ui::button::button(ui, "Reset to default").clicked() {
-                    reset = true;
-                }
+                ui.add_space(space::S3);
+                ui.horizontal(|ui| {
+                    ui.add_space(COLUMNS_INSET);
+                    if crate::ui::button::button(ui, "Reset to default").clicked() {
+                        reset = true;
+                    }
                 });
+                ui.add_space(COLUMNS_PAD);
+                });
+                // Concentric with the window: its radius less its margin
+                // (LG 14 - 10) is XS, and square where the picked row joins.
+                // The sunken surface: the controls' own fill is the raised one,
+                // and would vanish on it.
                 egui::Frame::none()
-                    .fill(color::surface_hi())
-                    .rounding(egui::Rounding { nw: 0.0, sw: 0.0, ne: radius::SM, se: radius::SM })
-                    .inner_margin(space::S4)
+                    .fill(color::field())
+                    .rounding(egui::Rounding { nw: 0.0, sw: 0.0, ne: radius::XS, se: radius::XS })
+                    .inner_margin(COLUMNS_PAD)
                     .show(ui, |ui| ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        ui.set_width(STYLE_PANE_W);
-                        ui.set_min_height(list.response.rect.height() - 2.0 * space::S4);
+                        ui.set_width(STYLE_LABEL_W + STYLE_CONTROL_W);
+                        // As tall as the list, so the two buttons share a bottom line.
+                        let bottom = ui.max_rect().top() + list.response.rect.height() - 2.0 * COLUMNS_PAD;
                         let had = styles.get(sel.key()).cloned();
                         let mut st = had.clone().unwrap_or_default();
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(sel.menu_label()).font(font::strong(font::headline().size)));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if crate::ui::icon::close_button(ui, "Close") {
-                                    open = false;
-                                }
-                                if crate::ui::button::button_enabled(ui, had.is_some(), "Reset").clicked() {
-                                    st = Default::default();
-                                }
-                            });
+                            title(ui, sel.menu_label(), ui.available_width() - COLUMNS_TITLE_H);
+                            if crate::ui::icon::close_button(ui, "Close") {
+                                open = false;
+                            }
                         });
-                        ui.add_space(space::S2);
+                        ui.add_space(space::S3);
                         column_style_ui(ui, sel, &mut st, &mut wave_mode);
+                        // On the list's button's line, against the controls' right edge.
+                        let rest = egui::vec2(ui.available_width(), (bottom - ui.cursor().top()).max(0.0));
+                        ui.allocate_ui_with_layout(rest, egui::Layout::bottom_up(egui::Align::Max), |ui| {
+                            if crate::ui::button::button_enabled(ui, had.is_some(), "Reset column").clicked() {
+                                st = Default::default();
+                            }
+                        });
                         // The stock look is no entry at all.
                         let now = (st != Default::default()).then_some(st);
                         if now != had {
@@ -3089,16 +3120,23 @@ fn discogs_release_item(ui: &mut egui::Ui, total: usize, matched: usize) -> bool
         .clicked()
 }
 
-/// The style pane's inner width: the label column and the widest choice.
-const STYLE_PANE_W: f32 = 270.0;
-const STYLE_LABEL_W: f32 = 84.0;
+/// The Columns popup's grid. Both sides pad their content by `COLUMNS_PAD`
+/// top and bottom and head it with a title `COLUMNS_TITLE_H` tall (the close
+/// button's own height), so the titles share a line and the buttons a
+/// bottom line; the list's title, rows and button share `COLUMNS_INSET`.
+const COLUMNS_PAD: f32 = crate::ui::tokens::space::S4;
+const COLUMNS_INSET: f32 = crate::ui::tokens::space::S3;
+const COLUMNS_TITLE_H: f32 = 24.0;
+/// The style pane is a label column and a control column. Every control is
+/// `STYLE_CONTROL_W` wide: room for three equal segments of the longest
+/// word ("Center") and for seven swatches a row.
+const STYLE_LABEL_W: f32 = 92.0;
+const STYLE_CONTROL_W: f32 = 196.0;
 
-/// A choice's name at the head of its row in the style pane.
-fn style_label(ui: &mut egui::Ui, label: &str) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(STYLE_LABEL_W, crate::ui::control_h(ui)),
-        egui::Sense::hover(),
-    );
+/// A choice's name at the head of its row in the style pane, centred on a
+/// line `h` tall.
+fn style_label(ui: &mut egui::Ui, label: &str, h: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(STYLE_LABEL_W, h), egui::Sense::hover());
     ui.painter().text(
         rect.left_center(),
         egui::Align2::LEFT_CENTER,
@@ -3114,13 +3152,15 @@ fn style_choice(ui: &mut egui::Ui, label: &str, options: &[&str], current: usize
         .iter()
         .map(|label| crate::ui::button::Segment { icon: "", label, tip: "" })
         .collect();
-    crate::ui::control_row(ui, |ui| {
+    let picked = crate::ui::control_row(ui, |ui| {
         ui.horizontal(|ui| {
-            style_label(ui, label);
-            crate::ui::button::segmented(ui, Some(current), &segs)
+            style_label(ui, label, crate::ui::control_h(ui));
+            crate::ui::button::segmented_fill(ui, Some(current), &segs, STYLE_CONTROL_W)
         })
         .inner
-    })
+    });
+    ui.add_space(crate::ui::tokens::space::S3);
+    picked
 }
 
 /// The choices that restyle column `col`, edited in place. A text column
@@ -3188,21 +3228,17 @@ fn column_style_ui(
     }
     // An ink, where the cell's colour is not already its meaning.
     if text && col != TableColumn::Quality && (col != TableColumn::Key || st.plain_key) {
+        // The stock ink, then the rest: two rows of seven under the controls.
+        let inks: Vec<(egui::Color32, &str, bool)> =
+            std::iter::once((crate::ui::tokens::color::LABEL, "Primary", st.color.is_empty()))
+                .chain(config::ColumnStyle::inks().map(|(name, ink)| (ink, name, st.color.eq_ignore_ascii_case(name))))
+                .collect();
         ui.horizontal_top(|ui| {
-            style_label(ui, "Color");
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let stock = crate::ui::tokens::color::LABEL;
-                if crate::ui::swatch::swatch(ui, Some(stock), "Primary", st.color.is_empty()).clicked() {
-                    st.color.clear();
-                }
-                for (name, ink) in config::ColumnStyle::inks() {
-                    let chosen = st.color.eq_ignore_ascii_case(name);
-                    if crate::ui::swatch::swatch(ui, Some(ink), name, chosen).clicked() {
-                        st.color = name.to_ascii_lowercase();
-                    }
-                }
-            });
+            let row_h = ui.spacing().interact_size.y;
+            style_label(ui, "Color", row_h);
+            if let Some(i) = crate::ui::swatch::swatch_rows(ui, STYLE_CONTROL_W, 7, &inks) {
+                st.color = if i == 0 { String::new() } else { inks[i].1.to_ascii_lowercase() };
+            }
         });
     }
 }

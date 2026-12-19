@@ -85,7 +85,6 @@ pub struct Window<'o> {
     max_size: [Option<f32>; 2],
     auto_sized: bool,
     place: Place,
-    inner_margin: Option<egui::Margin>,
     glass: Option<egui::Id>,
     spawn: Option<egui::Id>,
     beside: Option<egui::Rect>,
@@ -107,7 +106,6 @@ impl<'o> Window<'o> {
             max_size: [None, None],
             auto_sized: false,
             place: Place::Center,
-            inner_margin: None,
             glass: None,
             spawn: None,
             beside: None,
@@ -282,12 +280,6 @@ impl<'o> Window<'o> {
         self
     }
 
-    /// A tighter or looser content inset than the standard window margin.
-    pub fn inner_margin(mut self, margin: egui::Margin) -> Self {
-        self.inner_margin = Some(margin);
-        self
-    }
-
     /// Draw the window. `None` when it isn't drawn this pass: closed, or
     /// holding for its backdrop (see `glass`).
     pub fn show<R>(
@@ -308,12 +300,9 @@ impl<'o> Window<'o> {
         let stroke = style.visuals.window_stroke;
         // The frame paints its shadow and keeps its shape; the glass is
         // its fill, painted under the content in the window's layer.
-        let mut frame = egui::Frame::window(&style)
+        let frame = egui::Frame::window(&style)
             .fill(egui::Color32::TRANSPARENT)
             .stroke(egui::Stroke::NONE);
-        if let Some(m) = self.inner_margin {
-            frame = frame.inner_margin(m);
-        }
         // The title bar is a row of the content (see `title_bar` below):
         // the title's line, centred in its strip by the frame's top margin
         // repeated under it, the hairline, and the content's clearance
