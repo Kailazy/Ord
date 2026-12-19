@@ -5,6 +5,20 @@ use super::*;
 /// The header row's height.
 const HEADER_H: f32 = 22.0;
 
+/// Move `col` to sit just before `before`, or to the end for `None`. Says
+/// whether the order changed.
+fn move_column(order: &mut Vec<TableColumn>, col: TableColumn, before: Option<TableColumn>) -> bool {
+    let was = order.clone();
+    if before != Some(col) {
+        order.retain(|&c| c != col);
+        let at = before
+            .and_then(|b| order.iter().position(|&c| c == b))
+            .unwrap_or(order.len());
+        order.insert(at, col);
+    }
+    *order != was
+}
+
 impl App {
     /// Re-read the selected track's full Tags from the catalog. Call after any
     /// change that may have touched its row (rename / convert / rescan).
@@ -322,6 +336,9 @@ impl App {
             .map(|c| c.key().to_string())
             .collect();
         let _ = self.config.save();
+        // egui_extras keeps its live widths by position: without a reset a
+        // moved column would take on the width of the slot it landed in.
+        self.reset_column_widths = true;
     }
 
     /// The Columns popup, opened by right-clicking any table header. On the
@@ -1101,6 +1118,10 @@ impl App {
             .iter()
             .filter_map(|(k, st)| TableColumn::from_key(k).map(|c| (c, st.clone())))
             .collect();
+        // Each visible header's cell, and the header being dragged sideways (true
+        // on the frame it is let go): the column move handled after the table.
+        let mut header_cells: Vec<(TableColumn, egui::Rect)> = Vec::new();
+        let mut header_drag: Option<(TableColumn, bool)> = None;
         // Set when a header is double-clicked: the column to filter and the screen
         // position to anchor its search bar. Applied to `self.col_filter_open`.
         let mut open_col_filter: Option<(TableColumn, egui::Pos2)> = None;
@@ -1452,7 +1473,7 @@ impl App {
                                     let resp = ui.interact(
                                         hdr_rect,
                                         ui.id().with(("hdr", col)),
-                                        egui::Sense::click(),
+                                        egui::Sense::click_and_drag(),
                                     );
                                     ui.painter().text(
                                         hdr_rect.center(),
@@ -1475,7 +1496,7 @@ impl App {
                                         None => ui.interact(
                                             ui.max_rect(),
                                             ui.id().with(("hdr", col)),
-                                            egui::Sense::click(),
+                                            egui::Sense::click_and_drag(),
                                         ),
                                         Some(sc) => {
                                             // Append ▲/▼ when this is the active sort column,
@@ -1497,7 +1518,7 @@ impl App {
                                             let resp = ui.interact(
                                                 ui.max_rect(),
                                                 ui.id().with(("hdr", col)),
-                                                egui::Sense::click(),
+                                                egui::Sense::click_and_drag(),
                                             );
                                             // Painted, not laid out: a label that grew
                                             // by " ▲" widened the unclipped columns. The
@@ -1586,6 +1607,10 @@ impl App {
                                 } else {
                                     resp
                                 };
+                                header_cells.push((col, ui.max_rect()));
+                                if resp.dragged() || resp.drag_stopped() {
+                                    header_drag = Some((col, resp.drag_stopped()));
+                                }
                                 if resp.secondary_clicked() {
                                     open_col_menu = Some((
                                         ui.ctx()
@@ -2777,6 +2802,55 @@ impl App {
             self.insert_in_playlist(pid, &ids, at);
         }
 
+        // A header dragged sideways moves its column. A line marks the gap it
+        // would land in, the first column whose middle is right of the pointer,
+        // and glides between gaps; the release drops the column there.
+        let line_id = egui::Id::new("col-drag-line");
+        match (header_drag, ctx_clone.pointer_interact_pos()) {
+            (Some((col, dropped)), Some(p)) => {
+                let view = scroll_out.inner_rect;
+                let slot = header_cells.iter().position(|(_, r)| p.x < r.center().x);
+                // Dividers sit half a column gap outside each cell.
+                let half = col_spacing_x / 2.0;
+                let target = slot
+                    .map_or_else(
+                        || header_cells.last().map_or(view.right(), |(_, r)| r.right() + half),
+                        |i| header_cells[i].1.left() - half,
+                    )
+                    .clamp(view.left() + 1.0, view.right() - 1.0);
+                let ease = egui::emath::exponential_smooth_factor(
+                    0.9,
+                    0.08,
+                    ctx_clone.input(|i| i.stable_dt),
+                );
+                let x = ctx_clone.data_mut(|d| {
+                    let x = d.get_temp_mut_or(line_id, target);
+                    *x += (target - *x) * ease;
+                    *x
+                });
+                if (target - x).abs() > 0.25 {
+                    ctx_clone.request_repaint();
+                }
+                // The same line the playlist's row reorder draws, upright.
+                let accent = ui.visuals().selection.bg_fill;
+                let painter = ctx_clone
+                    .layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::new("reorder-line"),
+                    ))
+                    .with_clip_rect(view);
+                painter.vline(x, view.y_range(), egui::Stroke::new(2.0, accent));
+                painter.circle_filled(egui::pos2(x, view.top() + 3.0), 3.5, accent);
+                ctx_clone.set_cursor_icon(egui::CursorIcon::Grabbing);
+                if dropped
+                    && move_column(&mut self.column_order, col, slot.map(|i| header_cells[i].0))
+                {
+                    self.save_column_layout();
+                }
+            }
+            _ => ctx_clone.data_mut(|d| d.remove::<f32>(line_id)),
+        }
+
         // A clicked column header cycles its sort (asc → desc → off) and re-sorts.
         if let Some(col) = header_clicked {
             self.toggle_sort(col);
@@ -3831,4 +3905,25 @@ pub(crate) fn hsv_to_color32(h: f32, s: f32, v: f32) -> egui::Color32 {
         (g * 255.0).round() as u8,
         (b * 255.0).round() as u8,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_column_lands_before_its_target() {
+        let [a, b, c, d] = [0, 1, 2, 3].map(|i| TableColumn::DEFAULT_ORDER[i]);
+        let moved = |col, before| {
+            let mut order = vec![a, b, c, d];
+            let changed = move_column(&mut order, col, before);
+            (order, changed)
+        };
+        assert!(moved(a, Some(d)) == (vec![b, c, a, d], true));
+        assert!(moved(d, Some(a)) == (vec![d, a, b, c], true));
+        assert!(moved(b, None) == (vec![a, c, d, b], true));
+        // Dropped on either of its own edges, a column stays put.
+        assert!(moved(b, Some(b)) == (vec![a, b, c, d], false));
+        assert!(moved(b, Some(c)) == (vec![a, b, c, d], false));
+    }
 }
