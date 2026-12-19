@@ -338,7 +338,7 @@ fn sheet_alternative(
     let cat = Catalog::open(db).ok();
     let fetch = || client.fetch_release(&id);
     let master_id = match &cat {
-        Some(cat) => cat.release_cached_or(&id, fetch),
+        Some(cat) => cat.release_master_cached_or(&id, fetch),
         None => fetch(),
     }
     .ok()?

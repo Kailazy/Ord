@@ -2071,7 +2071,43 @@ impl Catalog {
     where
         F: FnOnce() -> Result<crate::discogs::ReleaseDetail>,
     {
-        if let Some(detail) = self.cached_release(release_id)? {
+        self.release_cached_where(release_id, |_| true, fetch)
+    }
+
+    /// [`Catalog::release_cached_or`] for a caller after the release's master.
+    /// Discogs files a master only once a second pressing exists, so a release
+    /// cached as a one-off gains one the day its repress is added: a cached
+    /// row with no master is asked again once it is older than
+    /// [`MASTER_VERSIONS_MAX_AGE_SECS`].
+    pub fn release_master_cached_or<F>(
+        &self,
+        release_id: &str,
+        fetch: F,
+    ) -> Result<crate::discogs::ReleaseDetail>
+    where
+        F: FnOnce() -> Result<crate::discogs::ReleaseDetail>,
+    {
+        let stale: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM release_cache
+             WHERE release_id=?1 AND fetched_at < unixepoch() - ?2)",
+            params![release_id, MASTER_VERSIONS_MAX_AGE_SECS],
+            |r| r.get(0),
+        )?;
+        self.release_cached_where(release_id, |d| d.master_id.is_some() || !stale, fetch)
+    }
+
+    /// The cache-then-fetch behind [`Catalog::release_cached_or`]: a cached
+    /// detail that fails `fresh` is fetched again as if it were missing.
+    fn release_cached_where<F>(
+        &self,
+        release_id: &str,
+        fresh: impl Fn(&crate::discogs::ReleaseDetail) -> bool,
+        fetch: F,
+    ) -> Result<crate::discogs::ReleaseDetail>
+    where
+        F: FnOnce() -> Result<crate::discogs::ReleaseDetail>,
+    {
+        if let Some(detail) = self.cached_release(release_id)?.filter(&fresh) {
             return Ok(detail);
         }
         // Coalesce concurrent misses for one release: a dig resolving a record's
@@ -2083,7 +2119,8 @@ impl Catalog {
             Some(g) => g,
             None => {
                 // Someone else fetched it while we waited; a miss now means
-                // their fetch failed, and ours should try for real.
+                // their fetch failed, and ours should try for real. Their
+                // row is seconds old, so it is fresh whatever it holds.
                 if let Some(detail) = self.cached_release(release_id)? {
                     return Ok(detail);
                 }
@@ -8101,6 +8138,34 @@ mod tests {
             .unwrap();
         assert_eq!(again.title, "Force + Form");
         assert_eq!(calls.get(), 1, "cache hit must not re-fetch");
+    }
+
+    #[test]
+    fn a_masterless_release_is_asked_again_after_a_week() {
+        let cat = Catalog::open(":memory:").unwrap();
+        cat.cache_release(&release_detail("42", "One-off")).unwrap();
+        let repress = || {
+            let mut d = release_detail("42", "One-off");
+            d.master_id = Some(7);
+            Ok(d)
+        };
+        // Cached today: trusted as it stands.
+        let got = cat.release_master_cached_or("42", repress).unwrap();
+        assert_eq!(got.master_id, None);
+        // Eight days on, the master Discogs filed since is picked up...
+        cat.conn
+            .execute("UPDATE release_cache SET fetched_at = unixepoch() - 8*86400", [])
+            .unwrap();
+        let got = cat.release_master_cached_or("42", repress).unwrap();
+        assert_eq!(got.master_id, Some(7));
+        // ...and a row that has its master never goes stale.
+        cat.conn
+            .execute("UPDATE release_cache SET fetched_at = unixepoch() - 8*86400", [])
+            .unwrap();
+        let got = cat
+            .release_master_cached_or("42", || Err(Error::Network("must not fetch".into())))
+            .unwrap();
+        assert_eq!(got.master_id, Some(7));
     }
 
     #[test]

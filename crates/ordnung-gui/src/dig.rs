@@ -1064,7 +1064,7 @@ fn canonical_pressing(
     let id = row.release_id.to_string();
     let fetch = || client.fetch_release(&id);
     let detail = match cat {
-        Some(cat) => cat.release_cached_or(&id, fetch),
+        Some(cat) => cat.release_master_cached_or(&id, fetch),
         None => fetch(),
     };
     let Ok(detail) = detail else { return Canon::Keep };
