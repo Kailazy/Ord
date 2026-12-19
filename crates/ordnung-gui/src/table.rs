@@ -505,7 +505,8 @@ impl App {
                                 let mut sample = st.font();
                                 sample.size = sample.size.min(body);
                                 ui.painter().text(
-                                    name.right_center() - egui::vec2(space::S3, 0.0),
+                                    // Inside the row's fill by the inset its text starts at.
+                                    name.right_center() - egui::vec2(space::S3 + COLUMNS_INSET, 0.0),
                                     egui::Align2::RIGHT_CENTER,
                                     "Aa",
                                     sample,
@@ -523,17 +524,24 @@ impl App {
                             row.response.rect.y_range(),
                         )
                         .expand2(egui::vec2(0.0, 1.0));
-                        if col == sel {
-                            // The pane's own fill, square where it meets it.
-                            let rounding = egui::Rounding { nw: radius::XS, sw: radius::XS, ne: 0.0, se: 0.0 };
-                            ui.painter().set(bg, egui::Shape::rect_filled(full, rounding, color::field()));
+                        // The picked row carries the selection fill, like the
+                        // sidebar's; a pointed-at one the hover fill. Both stop
+                        // short of the divider, at the window's radius less its
+                        // margin (LG 14 - 10 is XS).
+                        let fill = if col == sel {
+                            Some(ui.visuals().selection.bg_fill)
                         } else if dragging.is_none() && ui.rect_contains_pointer(full) {
+                            Some(ui.visuals().widgets.hovered.weak_bg_fill)
+                        } else {
+                            None
+                        };
+                        if let Some(fill) = fill {
                             ui.painter().set(
                                 bg,
                                 egui::Shape::rect_filled(
-                                    full.with_max_x(full.right() - space::S2),
+                                    full.with_max_x(full.right() - space::S3),
                                     egui::Rounding::same(radius::XS),
-                                    ui.visuals().widgets.hovered.weak_bg_fill,
+                                    fill,
                                 ),
                             );
                         }
@@ -589,13 +597,9 @@ impl App {
                 });
                 ui.add_space(COLUMNS_PAD);
                 });
-                // Concentric with the window: its radius less its margin
-                // (LG 14 - 10) is XS, and square where the picked row joins.
-                // The sunken surface: the controls' own fill is the raised one,
-                // and would vanish on it.
-                egui::Frame::none()
-                    .fill(color::field())
-                    .rounding(egui::Rounding { nw: 0.0, sw: 0.0, ne: radius::XS, se: radius::XS })
+                // The pane is the window's own surface, parted from the list
+                // by a hairline: no fill of its own for the controls to sink into.
+                let pane = egui::Frame::none()
                     .inner_margin(COLUMNS_PAD)
                     .show(ui, |ui| ui.vertical(|ui| {
                         ui.set_width(STYLE_LABEL_W + STYLE_CONTROL_W);
@@ -628,6 +632,11 @@ impl App {
                             restyled = true;
                         }
                     }));
+                ui.painter().vline(
+                    pane.response.rect.left(),
+                    pane.response.rect.y_range(),
+                    egui::Stroke::new(1.0, color::separator_opaque()),
+                );
                 });
             });
 
