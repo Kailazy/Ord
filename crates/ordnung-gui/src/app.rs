@@ -361,6 +361,7 @@ impl App {
             hidden_format_notice: None,
             audio: None,
             audio_pending: true,
+            entered_at: None,
             media_cover_tx,
             media_cover_rx,
             hires_tx,
@@ -2419,6 +2420,11 @@ impl App {
     }
 }
 
+/// The launch entrance: the first view fades in and rises [`LAUNCH_ENTER_RISE`]
+/// into place over this long. The scale of the search popup's rows.
+const LAUNCH_ENTER_ANIM: f32 = 0.18;
+const LAUNCH_ENTER_RISE: f32 = space::S3;
+
 /// Tightest usable global zoom. Below this the row text falls under the
 /// legible floor on a laptop panel.
 const MIN_UI_ZOOM: f32 = 0.8;
@@ -2476,6 +2482,11 @@ impl eframe::App for App {
 
 impl App {
     fn update_inner(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // The launch entrance starts on the pass after the audio device opened
+        // (below), so that stall cannot freeze it midway.
+        if !self.audio_pending && self.entered_at.is_none() {
+            self.entered_at = Some(ctx.input(|i| i.time));
+        }
         // Install the native menu bar on the first frame. It has to wait for a
         // frame rather than happen before `run_native`: the `NSApplication`
         // whose main menu we replace doesn't exist until eframe/winit has
@@ -2502,6 +2513,8 @@ impl App {
             }
             self.apply_mid_start();
             util::mark("audio engine + media controls");
+            // The pass after this one starts the launch entrance.
+            ctx.request_repaint();
         }
         self.settle_panel(ctx);
         // The file-drop landing zones are re-recorded by whatever draws them
@@ -4783,9 +4796,19 @@ impl App {
         // (which keep the darker `BG`). Otherwise this is the default central frame.
         let content_frame =
             egui::Frame::central_panel(&ctx.style()).fill(crate::ui::tokens::color::content_bg());
+        // How far the launch entrance has come: 0 until it starts, 1 for good
+        // once it is over.
+        let enter = self.entered_at.map_or(0.0, |t0| {
+            let t = (ctx.input(|i| i.time) - t0) as f32 / LAUNCH_ENTER_ANIM;
+            egui::emath::easing::cubic_out(t.min(1.0))
+        });
         egui::CentralPanel::default()
             .frame(content_frame)
             .show(ctx, |ui| {
+                let entering = (enter < 1.0).then(|| {
+                    ui.multiply_opacity(enter);
+                    ui.painter().add(egui::Shape::Noop)
+                });
                 if self.view == LibraryView::Duplicates {
                     self.draw_duplicates(ui);
                 } else if self.view == LibraryView::Missing {
@@ -4864,6 +4887,25 @@ impl App {
                     if let LibraryView::Playlist(pid) = self.view {
                         self.draw_playlist_info_glyph(ui, pid);
                     }
+                }
+                if let Some(from) = entering {
+                    // Only the paint moves: slots, ids and hit rects are
+                    // final from the first frame, so nothing re-flows.
+                    let panel = ui.clip_rect();
+                    let rise = egui::emath::TSTransform::from_translation(egui::vec2(
+                        0.0,
+                        LAUNCH_ENTER_RISE * (1.0 - enter),
+                    ));
+                    ctx.graphics_mut(|g| {
+                        let list = g.entry(ui.layer_id());
+                        for i in from.0..list.next_idx().0 {
+                            list.mutate_shape(egui::layers::ShapeIdx(i), |s| {
+                                s.clip_rect = rise.mul_rect(s.clip_rect).intersect(panel);
+                                s.shape.transform(rise);
+                            });
+                        }
+                    });
+                    ctx.request_repaint();
                 }
             });
 

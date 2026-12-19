@@ -2320,6 +2320,10 @@ struct App {
     /// True until the second pass builds `audio` (see `update_inner`): the
     /// output device is opened once the first frame is on screen, not before.
     audio_pending: bool,
+    /// When the launch entrance began (egui time): the first view fades and
+    /// rises into place once, see `LAUNCH_ENTER_ANIM`. `None` until the pass
+    /// after the audio device opened, so that stall cannot freeze it midway.
+    entered_at: Option<f64>,
     /// Carries the now-playing track's resolved cover (a `file://` temp-file URL,
     /// or `None`) back from the off-thread loader so the OS Now Playing panel can
     /// show artwork. Tagged with the track `Id` to ignore stale results.
